@@ -916,3 +916,27 @@ h2 {
     flex: initial;
   }
 }
+
+dialog.research { color: #edf1fa; margin:auto; width:min(94vw,404px); padding:0; user-select:text; }
+.research::backdrop {background:#050911a8}
+.research>div {padding:14px 16px 18px}
+.research .sheetHead {padding:0;align-items:center}
+.research p {font-size:12.5px;line-height:1.6;color:#adbbd0; margin:6px 0; word-break:keep-all}
+.research .note {padding:9px 10px;background:#342a20;border-radius:8px;color:#ffcd91}
+.research .ratios {display:grid;grid-template-columns:repeat(5,1fr);gap:3px;background:#0a101a;padding:3px;border-radius:8px;margin:14px 0}
+.research .ratios button {padding:0}
+.research .big {font-weight:700;font-size:21px}
+.research .big span,.research .dataRow span {color:var(--accent);font-size:12px}
+.research .dataRow {display:flex;justify-content:space-between;border-top:1px solid #303949;margin-top:15px;padding-top:13px;font-size:14px}
+.research .stack {height:7px;display:flex;background:#49566f;margin:12px 0;border-radius:4px;overflow:hidden}
+.research i {background:#31c4ae}
+.research i+i {background:#fc7585}
+.research .bandPrice {color:#aec6ff;font-size:17px;font-weight:650}
+.research .applyBand {margin-top:8px;width:100%;color:#c3d4ff;background:#253655;min-height:41px}
+.research details {margin-top:12px;font-size:12px;color:#bed1f8}
+.research summary {cursor:pointer}
+.research .footnote {font-size:11px;color:#93a4bd;margin:13px 0 0}
+@media(max-width:560px) {
+  .fib-actions {max-width:100%;min-width:0;gap:1px}
+  .fib-actions button {flex:1;flex-direction:column;padding:0 1px;font-size:10.5px;min-width:0}
+}

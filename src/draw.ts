@@ -1,3 +1,4 @@
+import type { Band } from './fibHistory.ts'
 import {
   anchorNames,
   clamp,
@@ -272,6 +273,7 @@ export type PaintOptions = {
   step: number
   bars: Candle[]
   co: Coords
+  band?: Band
   drawings: Drawing[]
   selected?: string
   anchors: Point[]
@@ -319,6 +321,18 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
   ctx.beginPath()
   ctx.rect(0, 0, w, h)
   ctx.clip()
+  if (options.band) {
+    const band = options.band
+    const x = Math.max(0, co.xy({ t: band.from, p: band.top }).x)
+    const top = co.y(band.top), bottom = co.y(band.bottom)
+    if (x < w && top < h && bottom > 0) {
+      ctx.fillStyle = '#96b4ff1a'
+      ctx.fillRect(x, top, w - x, bottom - top)
+      for (const y of [top,bottom])
+        line(ctx, {x,y}, {x:w,y}, '#96b4ff99', 1, [5,4])
+      text(ctx, '과거 80% · '+band.r.toFixed(3), w-5, Math.max(10,top+10),'#bacfff','right',10)
+    }
+  }
   let maxVol = 1,
     high = bars[0],
     low = bars[0]

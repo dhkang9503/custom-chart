@@ -1,3 +1,4 @@
+import type { Band } from './fibHistory.ts'
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointer } from 'react'
 import { Maximize2, Minimize2, RotateCcw } from 'lucide-react'
 import { axis, bottom, hit, render } from './draw.ts'
@@ -49,6 +50,7 @@ type Props = {
   anchors: Point[]
   anchorOffset?: number
   cursor?: Cursor
+  band?: Band
   drawings: Drawing[]
   draft?: Drawing
   selected?: string
@@ -135,6 +137,7 @@ export default function Chart(props: Props) {
       bars,
       marker,
       anchors,
+      band: props.band,
       anchorOffset: props.anchorOffset,
       drawings: active,
       selected: draft?.id ?? selected,

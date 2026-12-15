@@ -1,3 +1,5 @@
+import { FibResearch } from './FibResearch.tsx'
+import type { Band } from './fibHistory.ts'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
   ChartCandlestick,
@@ -112,6 +114,8 @@ export default function App() {
   const feed = useMarket(reload)
   const [cursor, setCursor] = useState<Cursor>()
   const [expanded, setExpanded] = useState<Side>()
+  const [research, openResearch] = useState(false)
+  const [band, showBand] = useState<Band>()
   const [selected, setSelected] = useState<string>()
   const [draft, setDraft] = useState<Drawing>()
   const [tool, setTool] = useState<Tool>('pointer')
@@ -128,6 +132,10 @@ export default function App() {
   const dayOpen = recent && closest(feed.data, bucket(recent.t, DAY))
   const change = recent && dayOpen ? (recent.c / dayOpen.o - 1) * 100 : 0
   const active = drawings.find((d) => d.id === selected)
+  useEffect(() => {
+    if (!active || active.tool !== 'fib' || doc.locked) openResearch(false)
+    if (band && band.owner !== active) showBand(undefined)
+  }, [active, band, doc.locked])
   const configuring = !!setup
   const placing = configuring || tool !== 'pointer'
   const handlePreview =
@@ -198,6 +206,7 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (research) return
       if (e.key === 'Escape') cancel()
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault()
@@ -448,6 +457,7 @@ export default function App() {
           .filter((d) => d.side === side)
           .map((d) => (handlePreview?.id === d.id ? handlePreview : d))}
         draft={draft?.side === side ? draft : undefined}
+        band={band && band.owner === active && active?.side===side && !handlePreview ? band : undefined}
         selected={selected}
         placing={placing}
         locked={doc.locked}
@@ -714,6 +724,10 @@ export default function App() {
             <strong>{tools[active.tool][1]}</strong>
             {active.tool === 'fib' && (
               <>
+                <button aria-label="피보나치 과거 통계" onClick={() => openResearch(true)}>
+                  <ChartColumn />
+                  연구
+                </button>
                 <button onClick={() => edit({ ...active, flip: !active.flip })} aria-label="피보나치 반전">
                   <FlipVertical2 />
                   반전
@@ -827,6 +841,8 @@ export default function App() {
           {message}
         </div>
       )}
+      {research && active?.tool==='fib' && !doc.locked && <FibResearch d={active} drawings={drawings}
+        close={()=>openResearch(false)} show={showBand} current={band} />}
       {menu && (
         <div className="backdrop" onClick={() => setMenu(undefined)}>
           <section
