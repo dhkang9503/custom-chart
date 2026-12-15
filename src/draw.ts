@@ -268,25 +268,12 @@ export type PaintOptions = {
   lineMode: boolean
   base?: number
   ghost?: XY[]
-  loupe?: XY
   marker: string
 }
 export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
   const ctx = canvas.getContext('2d')!
-  const {
-    co,
-    step,
-    drawings,
-    selected,
-    anchors,
-    cursor,
-    snapped,
-    volume,
-    base,
-    lineMode,
-    ghost,
-    loupe,
-  } = options
+  const { co, step, drawings, selected, anchors, cursor, snapped, volume, base, lineMode, ghost } =
+    options
   const { w, h } = co
   if (w < 1 || h < 1) return
   const ratio = Math.min(3, window.devicePixelRatio || 1)
@@ -438,28 +425,5 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
         ink,
         axis - 2,
       )
-  }
-  if (loupe && cursor && h > 125) {
-    const x = clamp(loupe.x + (loupe.x > w / 2 ? -76 : 76), 47, w - 47)
-    const y = clamp(loupe.y - 70, 47, h - 47)
-    ctx.save()
-    ctx.beginPath()
-    ctx.arc(x, y, 42, 0, Math.PI * 2)
-    ctx.clip()
-    ctx.drawImage(
-      canvas,
-      (co.xy(cursor).x - 21) * ratio,
-      (co.y(cursor.p) - 21) * ratio,
-      42 * ratio,
-      42 * ratio,
-      x - 42,
-      y - 42,
-      84,
-      84,
-    )
-    ctx.restore()
-    ctx.strokeStyle = accent
-    ctx.lineWidth = 1.4
-    ctx.stroke()
   }
 }

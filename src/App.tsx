@@ -121,6 +121,11 @@ export default function App() {
   const dayOpen = recent && closest(feed.data, bucket(recent.t, DAY))
   const change = recent && dayOpen ? (recent.c / dayOpen.o - 1) * 100 : 0
   const active = drawings.find((d) => d.id === selected)
+  const placing = !!setup || tool !== 'pointer'
+  const handlePreview =
+    active && !doc.locked && cursor?.side === active.side && cursor.handle !== undefined
+      ? { ...active, points: active.points.with(cursor.handle, cursor.point) }
+      : undefined
   const count = setup?.mode === 'map' ? 2 : 1
   const expected: Side = setup && setup.points[0].length === count ? 1 : 0
   const patch = (delta: Partial<Workspace>) => setDoc((prev) => ({ ...prev, ...delta }))
@@ -300,7 +305,10 @@ export default function App() {
           return
         }
         activate(setup.mode, points)
-      } else setSetup({ ...setup, points })
+      } else {
+        setSetup({ ...setup, points })
+        if (points[side].length === count) setCursor(undefined)
+      }
       return
     }
     if (tool === 'pointer') return
@@ -318,6 +326,20 @@ export default function App() {
   }
   function edit(d: Drawing) {
     commit(drawings.map((item) => (item.id === d.id ? d : item)))
+  }
+  function confirmCursor() {
+    if (!cursor?.touch) return
+    if (handlePreview) {
+      edit(handlePreview)
+      setCursor(undefined)
+      return
+    }
+    const last = draft?.points.at(-1)
+    if (last && last.t === cursor.point.t && last.p === cursor.point.p) {
+      notify('십자선을 다음 점으로 이동해주세요.')
+      return
+    }
+    place(cursor.side, cursor.point)
   }
   function copy(d: Drawing) {
     const map = mappings[d.side]
@@ -339,7 +361,12 @@ export default function App() {
     if (!cursor || cursor.side === side) return cursor
     const map = mappings[cursor.side]
     if (!map || setup) return
-    return { side, point: map.point(cursor.point), snapped: false }
+    return {
+      side,
+      point: map.point(cursor.point),
+      snapped: false,
+      touch: cursor.touch && !placing && !handlePreview,
+    }
   }
   function panel(side: Side) {
     if (expanded !== undefined && side !== expanded) return null
@@ -367,15 +394,18 @@ export default function App() {
                 : anchors[side]
         }
         cursor={cursorAt(side)}
-        drawings={drawings.filter((d) => d.side === side)}
+        drawings={drawings
+          .filter((d) => d.side === side)
+          .map((d) => (handlePreview?.id === d.id ? handlePreview : d))}
         draft={draft?.side === side ? draft : undefined}
         selected={selected}
-        placing={!!setup || tool !== 'pointer'}
+        placing={placing}
         locked={doc.locked}
         magnet={magnet}
         onView={(view) => patch({ views: linked(side, view) })}
         onCursor={setCursor}
         onPlace={(p) => place(side, p)}
+        onConfirm={confirmCursor}
         onSelect={setSelected}
         onEdit={edit}
         onExpand={() => {
@@ -392,7 +422,10 @@ export default function App() {
       notify('작도 잠금을 먼저 해제해주세요.')
       return
     }
-    setTool(next === tool ? 'pointer' : next)
+    if (next !== tool) {
+      setTool(next)
+      if (next !== 'pointer' && cursor?.touch && !handlePreview) setCursor(cursor)
+    }
   }
   function magnetMenu(value: MagnetMode) {
     patch({ magnet: value })
@@ -572,15 +605,17 @@ export default function App() {
           <RefreshCw />
         </button>
       )}
-      {(setup || tool !== 'pointer') && (
+      {(placing || handlePreview) && (
         <div className="context tip">
           <span>
-            {setup
-              ? markerNames[expected] +
-                ' 차트에서 ' +
-                (setup.points[expected].length ? 'B' : 'A') +
-                '점 선택'
-              : tools[tool][1] + ' · ' + ((draft?.points.length ?? 0) + 1) + '번째 점 선택'}
+            {handlePreview
+              ? '끝점 조정'
+              : setup
+                ? markerNames[expected] +
+                  ' 차트에서 ' +
+                  (setup.points[expected].length ? 'B' : 'A') +
+                  '점 선택'
+                : tools[tool][1] + ' · ' + ((draft?.points.length ?? 0) + 1) + '번째 점 선택'}
           </span>
           {setup && setup.points.flat().length > 0 && (
             <button
@@ -589,17 +624,24 @@ export default function App() {
                 const points = pair((s) => setup.points[s].slice())
                 points[points[1].length ? 1 : 0].pop()
                 setSetup({ ...setup, points })
+                setCursor(undefined)
               }}
             >
               <ArrowLeft />
             </button>
           )}
-          <button aria-label="취소" onClick={cancel}>
+          {cursor?.touch && (
+            <button className="confirm-point" onClick={confirmCursor}>
+              <Check />
+              {handlePreview ? '수정 완료' : '점 찍기'}
+            </button>
+          )}
+          <button aria-label="취소" onClick={() => (handlePreview ? setCursor(undefined) : cancel())}>
             <X />
           </button>
         </div>
       )}
-      {active && !doc.locked && (
+      {active && !doc.locked && !handlePreview && (
         <div className="context">
           <strong>{tools[active.tool][1]}</strong>
           {active.tool === 'fib' && (
@@ -848,8 +890,12 @@ export default function App() {
                   있어요.
                 </p>
                 <p>
-                  두 손가락으로 확대 · 길게 눌러 십자선 이동 · 작도를 탭해 선택 후 끌어서 수정 · 가격축을
-                  끌어 배율 조절 · 두 번 탭해 초기화
+                  차트를 탭하면 십자선이 나타납니다. 차트 어디서든 드래그해 조정하고 다시 탭하면 십자선이
+                  닫힙니다. 작도 중에는 탭하거나 ‘점 찍기’를 눌러 위치를 확정하세요.
+                </p>
+                <p>
+                  두 손가락으로 확대 · 작도 선택 후 끝점을 탭해 수정 · 가격축을 끌어 배율 조절 · 두 번
+                  탭해 초기화
                 </p>
               </>
             )}

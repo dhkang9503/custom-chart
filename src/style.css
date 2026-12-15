@@ -457,6 +457,12 @@ footer .magnet svg:last-child {
 .context button svg {
   width: 16px;
 }
+.tip .confirm-point {
+  background: var(--accent);
+  color: #19140e;
+  padding: 0 12px;
+  font-weight: 650;
+}
 .warning {
   color: #f0bf78;
   background: #362b22;
