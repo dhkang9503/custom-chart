@@ -1,0 +1,21 @@
+{
+  "name": "Fractal · BTCUSDT",
+  "short_name": "Fractal",
+  "lang": "ko",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0e131d",
+  "theme_color": "#0e131d",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

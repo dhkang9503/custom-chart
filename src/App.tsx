@@ -1,0 +1,902 @@
+import { useState, useEffect, useMemo, useRef } from 'react'
+import {
+  ChartCandlestick,
+  ChartLine,
+  ChartColumn,
+  Settings2,
+  Maximize,
+  Minimize,
+  Undo2,
+  Redo2,
+  MousePointer2,
+  ChartNoAxesGantt,
+  Square,
+  Minus,
+  Slash,
+  Equal,
+  Magnet,
+  Lock,
+  Unlock,
+  Ruler,
+  ChevronDown,
+  Unlink2,
+  Link2,
+  ScanLine,
+  Anchor,
+  RotateCcw,
+  X,
+  Trash2,
+  FlipVertical2,
+  MoveRight,
+  Copy,
+  Layers2,
+  Check,
+  RefreshCw,
+  ArrowLeft,
+  Columns2,
+  Rows2,
+  Percent,
+  Cloud,
+  ChevronRight,
+  Diamond,
+} from 'lucide-react'
+import Chart, { type Cursor } from './Chart.tsx'
+import {
+  aggregate,
+  autoScale,
+  clamp,
+  fullView,
+  opposite,
+  pair,
+  periods,
+  pointCount,
+  price,
+  percent,
+  transform,
+  visibleBars,
+  closest,
+  bucket,
+  DAY,
+  START,
+  SPLIT,
+  PAST_END,
+  date,
+  type Drawing,
+  type Pair,
+  type Point,
+  type Side,
+  type Tool,
+  type Magnet as MagnetMode,
+  type Anchors,
+  type View,
+  type Period,
+  type Mode,
+} from './model.ts'
+import { useMarket } from './market.ts'
+import { useWorkspace, type Workspace } from './workspace.ts'
+
+const tools = {
+  pointer: [MousePointer2, '선택'],
+  fib: [ChartNoAxesGantt, '피보나치'],
+  line: [Slash, '추세선'],
+  horizontal: [Minus, '수평선'],
+  box: [Square, '박스'],
+  channel: [Equal, '평행채널'],
+  measure: [Ruler, '측정'],
+} as const
+const modes = { free: [Unlink2, '독립'], sync: [Link2, '동기화'], map: [ScanLine, '프랙탈'] } as const
+const magnets = { off: '꺼짐', weak: '약한 자석', strong: '강한 자석' }
+const states = {
+  loading: '연결 중',
+  live: '실시간',
+  rest: '주기 갱신',
+  offline: '연결 끊김',
+  gap: '일부 누락',
+}
+const markerNames = ['과거', '현재']
+type Menu = 'settings' | 'magnet' | 'clear' | 'mapping' | 'connection'
+type Setup = { mode: 'sync' | 'map'; points: Anchors }
+const keyList = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
+
+export default function App() {
+  const { doc, setDoc, status, conflict, choose } = useWorkspace()
+  const { period, views, mode, drawings, anchors, magnet } = doc
+  const [reload, setReload] = useState(0)
+  const feed = useMarket(reload)
+  const [cursor, setCursor] = useState<Cursor>()
+  const [expanded, setExpanded] = useState<Side>()
+  const [selected, setSelected] = useState<string>()
+  const [draft, setDraft] = useState<Drawing>()
+  const [tool, setTool] = useState<Tool>('pointer')
+  const [menu, setMenu] = useState<Menu>()
+  const [setup, setSetup] = useState<Setup>()
+  const [message, setMessage] = useState('')
+  const [fullscreen, setFullscreen] = useState(false)
+  const [history, setHistory] = useState<Drawing[][]>([])
+  const [redo, setRedo] = useState<Drawing[][]>([])
+  const toastTimer = useRef(0)
+  const step = periods[period]
+  const data = useMemo(() => aggregate(feed.data, step), [feed.data, step])
+  const recent = feed.data.at(-1)
+  const dayOpen = recent && closest(feed.data, bucket(recent.t, DAY))
+  const change = recent && dayOpen ? (recent.c / dayOpen.o - 1) * 100 : 0
+  const active = drawings.find((d) => d.id === selected)
+  const count = setup?.mode === 'map' ? 2 : 1
+  const expected: Side = setup && setup.points[0].length === count ? 1 : 0
+  const patch = (delta: Partial<Workspace>) => setDoc((prev) => ({ ...prev, ...delta }))
+  const scales = pair(
+    (s) => views[s].scale ?? autoScale(visibleBars(data[s], views[s], step), doc.volume),
+  )
+  const mappings = pair((s) => transform(anchors, s, mode))
+  const ghost = useMemo(() => {
+    const mapping = transform(anchors, 0, mode)
+    if (!doc.ghost || !mapping) return
+    return data[0].map((b) => ({ ...b, t: mapping.time(b.t), c: mapping.value(b.c) }))
+  }, [doc.ghost, anchors, mode, data])
+  const notify = (value: string) => {
+    clearTimeout(toastTimer.current)
+    setMessage(value)
+    toastTimer.current = window.setTimeout(() => setMessage(''), 2600)
+  }
+  function cancel() {
+    setSetup(undefined)
+    setTool('pointer')
+    setDraft(undefined)
+    setMenu(undefined)
+    setSelected(undefined)
+    setCursor(undefined)
+  }
+  function commit(next: Drawing[]) {
+    setHistory((old) => [...old.slice(-49), drawings])
+    setRedo([])
+    patch({ drawings: next })
+  }
+  function undo(forward = false) {
+    if (draft || setup) {
+      cancel()
+      return
+    }
+    const list = forward ? redo : history
+    if (!list.length) return
+    const take = forward ? setRedo : setHistory
+    const give = forward ? setHistory : setRedo
+    take(list.slice(0, -1))
+    give((old) => [...old, drawings])
+    patch({ drawings: list.at(-1)! })
+    cancel()
+  }
+  useEffect(() => {
+    const orientation = matchMedia('(orientation:landscape) and (max-height:550px)')
+    const rotate = () => patch({ columns: orientation.matches })
+    orientation.addEventListener('change', rotate)
+    return () => orientation.removeEventListener('change', rotate)
+  }, [])
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') cancel()
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault()
+        undo(e.shiftKey)
+      }
+      if (e.key === 'Delete' && active && !doc.locked) {
+        commit(drawings.filter((d) => d.id !== active.id))
+        cancel()
+      }
+    }
+    const screen = () => setFullscreen(!!document.fullscreenElement)
+    window.addEventListener('keydown', key)
+    document.addEventListener('fullscreenchange', screen)
+    return () => {
+      window.removeEventListener('keydown', key)
+      document.removeEventListener('fullscreenchange', screen)
+    }
+  })
+  async function toggleFullscreen() {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+      else await document.documentElement.requestFullscreen()
+    } catch {
+      notify('이 브라우저는 전체화면을 지원하지 않아요.')
+    }
+  }
+  function linked(side: Side, next: View, tf = step): Pair<View> {
+    const map = mappings[side]
+    const updated: Pair<View> = [...views]
+    updated[side] = next
+    if (map && !setup) {
+      if (mode === 'map' && !next.scale) {
+        const candles = tf === step ? data[side] : aggregate(feed.data, tf)[side]
+        const bars = visibleBars(candles, next, tf)
+        next = { ...next, scale: bars.length ? autoScale(bars, doc.volume) : scales[side] }
+        updated[side] = next
+      }
+      const other = opposite(side)
+      const target = map.view(next)
+      updated[other] = mode === 'sync' ? { ...target, scale: views[other].scale } : target
+    }
+    return updated
+  }
+  function changePeriod(next: Period) {
+    if (next === period) return
+    const interval = periods[next]
+    const adjusted = pair((s) => {
+      const full = fullView(s, interval)
+      const span = Math.min(full.span, Math.max(16, views[s].span / step) * interval)
+      const start = s === 0 ? START : SPLIT,
+        end = s === 0 ? PAST_END : Date.now()
+      const atEnd = views[s].center + views[s].span * 0.5 >= end - step
+      const focus = cursorAt(s)?.point.t
+      const candle = focus ?? (atEnd && mode === 'free' ? end : views[s].center)
+      const center =
+        span >= full.span ? full.center : clamp(candle, start + span * 0.44, end - span * 0.44)
+      return { center, span }
+    })
+    const source = expanded ?? cursor?.side ?? (mode === 'map' ? 0 : 1)
+    const free = mode === 'free' || setup
+    const nextViews = free ? adjusted : linked(source, adjusted[source], interval)
+    patch({ period: next, views: nextViews })
+    setCursor(undefined)
+  }
+  function reset(side?: Side) {
+    const next = pair((s) => (side === undefined || side === s ? fullView(s, step) : views[s]))
+    if (side === undefined) {
+      cancel()
+      patch({ views: next, mode: 'free', ghost: false })
+    } else {
+      setCursor(undefined)
+      patch({ views: linked(side, next[side]) })
+    }
+  }
+  function startSetup(next: Setup['mode']) {
+    cancel()
+    setExpanded(undefined)
+    setSetup({ mode: next, points: [[], []] })
+  }
+  function activate(next: Mode, points: Anchors = anchors) {
+    cancel()
+    const map = transform(points, 0, next)
+    if (!map) {
+      if (next !== 'free') {
+        startSetup(next)
+        return
+      }
+      patch({ mode: next, ghost: false, views: pair((s) => ({ ...views[s], scale: undefined })) })
+      return
+    }
+    const [a, b] = points[0]
+    const span =
+      next === 'map' ? Math.max((b.t - a.t) * 2.2, step * 8) : Math.min(views[0].span, views[1].span)
+    const view: View = { center: a.t + (next === 'map' ? span * 0.31 : 0), span }
+    if (next === 'map') {
+      const bars = visibleBars(data[0], view, step)
+      view.scale = autoScale(
+        [...bars, ...points[0].map((p) => ({ t: p.t, h: p.p, l: p.p, o: p.p, c: p.p, v: 0 }))],
+        doc.volume,
+      )
+    }
+    patch({
+      mode: next,
+      anchors: points,
+      views: [view, map.view(view)],
+      ghost: doc.ghost && mode === next,
+    })
+  }
+  function place(side: Side, point: Point) {
+    if (setup) {
+      if (side !== expected) {
+        notify(markerNames[expected] + ' 차트에서 먼저 찍어주세요.')
+        return
+      }
+      const points = pair((s) => setup.points[s].slice())
+      const first = points[side][0]
+      if (first && (point.t <= first.t || Math.abs(first.p - point.p) < 0.01)) {
+        notify('B는 A보다 오른쪽의 다른 가격에 찍어주세요.')
+        return
+      }
+      points[side].push(point)
+      if (points[1].length === count) {
+        if (!transform(points, 0, setup.mode)) {
+          notify('두 차트의 A → B 방향을 맞춰주세요.')
+          return
+        }
+        activate(setup.mode, points)
+      } else setSetup({ ...setup, points })
+      return
+    }
+    if (tool === 'pointer') return
+    if (draft && side !== draft.side) {
+      notify('같은 차트에서 다음 점을 찍어주세요.')
+      return
+    }
+    const d: Drawing = draft ?? { id: crypto.randomUUID(), side, tool, points: [], ray: tool === 'fib' }
+    const next = { ...d, points: [...d.points, point] }
+    if (next.points.length === pointCount[tool]) {
+      commit([...drawings, next])
+      cancel()
+      setSelected(next.id)
+    } else setDraft(next)
+  }
+  function edit(d: Drawing) {
+    commit(drawings.map((item) => (item.id === d.id ? d : item)))
+  }
+  function copy(d: Drawing) {
+    const map = mappings[d.side]
+    if (!map) return
+    const target = opposite(d.side)
+    const next = {
+      ...d,
+      id: crypto.randomUUID(),
+      side: target,
+      points: d.points.map(map.point),
+      projected: true,
+    }
+    commit([...drawings, next])
+    setSelected(next.id)
+    setExpanded(undefined)
+    notify(markerNames[target] + ' 차트에 점선으로 복사했어요.')
+  }
+  function cursorAt(side: Side): Cursor | undefined {
+    if (!cursor || cursor.side === side) return cursor
+    const map = mappings[cursor.side]
+    if (!map || setup) return
+    return { side, point: map.point(cursor.point), snapped: false }
+  }
+  function panel(side: Side) {
+    if (expanded !== undefined && side !== expanded) return null
+    const base = doc.percent ? (anchors[side][0]?.p ?? data[side][0]?.o) : undefined
+    return (
+      <Chart
+        key={side}
+        side={side}
+        data={data[side]}
+        step={step}
+        view={views[side]}
+        scale={scales[side]}
+        expanded={expanded === side}
+        volume={doc.volume}
+        lineMode={doc.lineMode}
+        base={base}
+        ghost={side === 1 ? ghost : undefined}
+        anchors={
+          setup
+            ? setup.points[side]
+            : mode === 'free'
+              ? []
+              : mode === 'sync'
+                ? anchors[side].slice(0, 1)
+                : anchors[side]
+        }
+        cursor={cursorAt(side)}
+        drawings={drawings.filter((d) => d.side === side)}
+        draft={draft?.side === side ? draft : undefined}
+        selected={selected}
+        placing={!!setup || tool !== 'pointer'}
+        locked={doc.locked}
+        magnet={magnet}
+        onView={(view) => patch({ views: linked(side, view) })}
+        onCursor={setCursor}
+        onPlace={(p) => place(side, p)}
+        onSelect={setSelected}
+        onEdit={edit}
+        onExpand={() => {
+          setExpanded(expanded === side ? undefined : side)
+          setCursor(undefined)
+        }}
+        onReset={() => reset(side)}
+      />
+    )
+  }
+  function selectTool(next: Tool) {
+    cancel()
+    if (doc.locked && next !== 'pointer') {
+      notify('작도 잠금을 먼저 해제해주세요.')
+      return
+    }
+    setTool(next === tool ? 'pointer' : next)
+  }
+  function magnetMenu(value: MagnetMode) {
+    patch({ magnet: value })
+    setMenu(undefined)
+  }
+  const incomplete = feed.status === 'gap' || feed.status === 'offline'
+  const linkControls = (
+    <nav className="linkbar" aria-label="차트 연결">
+      <div className="group mode">
+        {keyList(modes).map((m) => {
+          const [Icon, title] = modes[m]
+          return (
+            <button
+              key={m}
+              aria-pressed={(setup?.mode ?? mode) === m}
+              onClick={() => {
+                if (m === 'free') activate(m)
+                else if (m === mode || setup) startSetup(m)
+                else activate(m)
+              }}
+            >
+              <Icon />
+              {title}
+            </button>
+          )
+        })}
+      </div>
+      <span className="separator" />
+      <button
+        className="anchors"
+        title="기준점 설정"
+        aria-label="기준점 설정"
+        onClick={() => setMenu('mapping')}
+      >
+        <Anchor />
+        <span>기준점</span>
+      </button>
+      <button
+        aria-label="과거 종가 겹쳐 보기"
+        title="과거 종가 겹쳐 보기"
+        aria-pressed={doc.ghost}
+        onClick={() => {
+          if (mode === 'free') {
+            setMenu('mapping')
+            return
+          }
+          patch({ ghost: !doc.ghost })
+        }}
+      >
+        <Layers2 />
+      </button>
+      <button aria-label="전체 구간으로 초기화" title="전체 구간으로 초기화" onClick={() => reset()}>
+        <RotateCcw />
+        <span className="wide">전체</span>
+      </button>
+    </nav>
+  )
+  return (
+    <main>
+      <header>
+        <div className="brand">
+          <div className="coin">₿</div>
+          <div>
+            <h1>
+              BTCUSDT<span>.P</span>
+            </h1>
+            <small>BINANCE · 무기한</small>
+          </div>
+        </div>
+        <div className="quote">
+          <b>{recent ? price(recent.c) : '—'}</b>
+          {recent && (
+            <span className={change >= 0 ? 'green' : 'red'}>
+              {percent(change)}
+              <small> 1D</small>
+            </span>
+          )}
+        </div>
+        <button
+          className={'status ' + feed.status}
+          onClick={() => setMenu('connection')}
+          aria-label={'시세 ' + states[feed.status]}
+        >
+          <i />
+          {states[feed.status]}
+        </button>
+        <div className="spacer" />
+        <button
+          className={'header-action ' + (conflict ? 'red' : '')}
+          title="설정"
+          aria-label="설정"
+          onClick={() => setMenu('settings')}
+        >
+          <Settings2 />
+        </button>
+        <button
+          className="header-action screen"
+          title="전체화면"
+          aria-label="전체화면"
+          onClick={toggleFullscreen}
+        >
+          {fullscreen ? <Minimize /> : <Maximize />}
+        </button>
+      </header>
+      <nav className="intervals" aria-label="시간 간격">
+        <div className="group periods">
+          {keyList(periods).map((p) => (
+            <button key={p} aria-pressed={period === p} onClick={() => changePeriod(p)}>
+              {p}
+            </button>
+          ))}
+        </div>
+        <span className="separator" />
+        <button
+          aria-label="선 차트"
+          title="캔들 / 선 전환"
+          onClick={() => patch({ lineMode: !doc.lineMode })}
+          aria-pressed={doc.lineMode}
+        >
+          {doc.lineMode ? <ChartLine /> : <ChartCandlestick />}
+        </button>
+        <button
+          aria-label="거래량"
+          title="거래량"
+          onClick={() => patch({ volume: !doc.volume })}
+          aria-pressed={doc.volume}
+        >
+          <ChartColumn />
+        </button>
+        <button
+          className="wide"
+          aria-label="수익률 축"
+          title="수익률 축"
+          onClick={() => patch({ percent: !doc.percent })}
+          aria-pressed={doc.percent}
+        >
+          <Percent />
+        </button>
+        <div className="spacer" />
+        <span className="timezone wide">UTC</span>
+        <button
+          aria-label="차트 배치 변경"
+          title="차트 배치 변경"
+          onClick={() => patch({ columns: !doc.columns })}
+        >
+          {doc.columns ? <Rows2 /> : <Columns2 />}
+        </button>
+      </nav>
+      <div className={'stage ' + (doc.columns && expanded === undefined ? 'columns' : '')}>
+        {doc.columns && expanded === undefined && linkControls}
+        <div className="charts">
+          {panel(0)}
+          {!doc.columns && expanded === undefined && linkControls}
+          {panel(1)}
+        </div>
+        {!feed.data.length && (
+          <div className="loading">
+            {feed.status === 'loading' ? (
+              <>
+                <RefreshCw className="spin" /> BTCUSDT 시세 불러오는 중
+              </>
+            ) : (
+              <button onClick={() => setReload(reload + 1)}>
+                <RefreshCw />
+                시세 다시 불러오기
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {incomplete && (
+        <button className="warning" onClick={() => setMenu('connection')}>
+          {feed.status === 'gap' ? '일부 봉 누락' : '실시간 연결 끊김'} ·{' '}
+          {recent
+            ? date(recent.t) + ' ' + new Date(recent.t).toISOString().slice(11, 16) + ' UTC 기준'
+            : '다시 연결'}
+          <RefreshCw />
+        </button>
+      )}
+      {(setup || tool !== 'pointer') && (
+        <div className="context tip">
+          <span>
+            {setup
+              ? markerNames[expected] +
+                ' 차트에서 ' +
+                (setup.points[expected].length ? 'B' : 'A') +
+                '점 선택'
+              : tools[tool][1] + ' · ' + ((draft?.points.length ?? 0) + 1) + '번째 점 선택'}
+          </span>
+          {setup && setup.points.flat().length > 0 && (
+            <button
+              aria-label="이전 점"
+              onClick={() => {
+                const points = pair((s) => setup.points[s].slice())
+                points[points[1].length ? 1 : 0].pop()
+                setSetup({ ...setup, points })
+              }}
+            >
+              <ArrowLeft />
+            </button>
+          )}
+          <button aria-label="취소" onClick={cancel}>
+            <X />
+          </button>
+        </div>
+      )}
+      {active && !doc.locked && (
+        <div className="context">
+          <strong>{tools[active.tool][1]}</strong>
+          {active.tool === 'fib' && (
+            <button onClick={() => edit({ ...active, flip: !active.flip })} aria-label="피보나치 반전">
+              <FlipVertical2 />
+              반전
+            </button>
+          )}
+          {['line', 'fib'].includes(active.tool) && (
+            <button onClick={() => edit({ ...active, ray: !active.ray })} aria-pressed={!!active.ray}>
+              <MoveRight />
+              연장
+            </button>
+          )}
+          {mode === 'map' && (
+            <button onClick={() => copy(active)} aria-label="대응 위치에 복사">
+              <Copy />
+              복사
+            </button>
+          )}
+          <button
+            className="red"
+            aria-label="선택 작도 삭제"
+            onClick={() => {
+              commit(drawings.filter((d) => d.id !== selected))
+              cancel()
+            }}
+          >
+            <Trash2 />
+          </button>
+          <button onClick={cancel} aria-label="선택 해제">
+            <Check />
+          </button>
+        </div>
+      )}
+      <footer>
+        <div className="toolList">
+          {keyList(tools).map((k) => {
+            const [Icon, title] = tools[k]
+            return (
+              <button
+                key={k}
+                title={title}
+                aria-label={title}
+                aria-pressed={tool === k && !setup}
+                onClick={() => selectTool(k)}
+              >
+                <Icon />
+                <span>{title}</span>
+                <small>{k === 'fib' ? '피보' : k === 'channel' ? '채널' : title}</small>
+              </button>
+            )
+          })}
+        </div>
+        <span className="separator" />
+        <button
+          className="magnet"
+          aria-label="자석 설정"
+          title={magnets[magnet]}
+          aria-pressed={magnet !== 'off'}
+          onClick={() => setMenu('magnet')}
+        >
+          <Magnet />
+          <span>{magnet === 'off' ? '자석' : magnets[magnet]}</span>
+          <small>{magnet === 'off' ? '꺼짐' : magnet === 'weak' ? '약자석' : '강자석'}</small>
+          <ChevronDown size={12} />
+        </button>
+        <button
+          className="lock"
+          title="작도 잠금"
+          aria-label="작도 잠금"
+          aria-pressed={doc.locked}
+          onClick={() => {
+            cancel()
+            patch({ locked: !doc.locked })
+          }}
+        >
+          {doc.locked ? <Lock /> : <Unlock />}
+        </button>
+        <span className="separator" />
+        <button
+          className="undo"
+          disabled={!history.length && !draft && !setup}
+          title="실행 취소"
+          aria-label="실행 취소"
+          onClick={() => undo()}
+        >
+          <Undo2 />
+          <small>취소</small>
+        </button>
+        <button
+          className="undo"
+          disabled={!redo.length}
+          title="다시 실행"
+          aria-label="다시 실행"
+          onClick={() => undo(true)}
+        >
+          <Redo2 />
+          <small>다시</small>
+        </button>
+      </footer>
+      {message && (
+        <div role="status" className="toast">
+          {message}
+        </div>
+      )}
+      {menu && (
+        <div className="backdrop" onClick={() => setMenu(undefined)}>
+          <section
+            className="sheet"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="sheetHead">
+              <h2>
+                {
+                  {
+                    settings: '차트 설정',
+                    magnet: '자석 강도',
+                    clear: '작도 전체 삭제',
+                    mapping: '기준점 설정',
+                    connection: '시세 연결',
+                  }[menu]
+                }
+              </h2>
+              <button onClick={() => setMenu(undefined)} aria-label="닫기">
+                <X />
+              </button>
+            </div>
+            {menu === 'magnet' &&
+              keyList(magnets).map((key) => (
+                <button
+                  className="option"
+                  key={key}
+                  aria-pressed={magnet === key}
+                  onClick={() => magnetMenu(key)}
+                >
+                  <span>
+                    {magnets[key]}
+                    <small>
+                      {
+                        {
+                          off: '터치한 위치에 그대로 표시',
+                          weak: '10px 안에서 시가·고가·저가·종가에 흡착',
+                          strong: '가까운 봉의 시가·고가·저가·종가에 항상 흡착',
+                        }[key]
+                      }
+                    </small>
+                  </span>
+                  {magnet === key && <Check />}
+                </button>
+              ))}
+            {menu === 'mapping' && (
+              <>
+                <button className="option" onClick={() => startSetup('sync')}>
+                  <Link2 />
+                  <span>
+                    동기화<small>각 차트에 한 점 · 같은 시간 간격으로 이동</small>
+                  </span>
+                  <ChevronRight />
+                </button>
+                <button className="option" onClick={() => startSetup('map')}>
+                  <ScanLine />
+                  <span>
+                    프랙탈<small>과거 A·B → 현재 A·B 순서로 같은 방향의 파동 선택</small>
+                  </span>
+                  <ChevronRight />
+                </button>
+                {anchors[0].map((_, i) => (
+                  <p key={i}>
+                    {i ? 'B' : 'A'} ·{' '}
+                    {anchors.map((a) => date(a[i].t) + ' / ' + price(a[i].p)).join(' ↔ ')}
+                  </p>
+                ))}
+                {anchors[0].length > 0 && (
+                  <button
+                    className="option"
+                    onClick={() => {
+                      cancel()
+                      patch({
+                        mode: 'free',
+                        anchors: [[], []],
+                        ghost: false,
+                        views: pair((s) => ({ ...views[s], scale: undefined })),
+                      })
+                    }}
+                  >
+                    기준점 지우기
+                  </button>
+                )}
+              </>
+            )}
+            {menu === 'settings' && (
+              <>
+                <button className="option" onClick={() => patch({ percent: !doc.percent })}>
+                  <Percent />
+                  <span>
+                    수익률 축<small>기준점 A 또는 사이클 첫 시가 대비</small>
+                  </span>
+                  {doc.percent && <Check />}
+                </button>
+                <button
+                  className="option"
+                  onClick={() => {
+                    cancel()
+                    patch({ locked: !doc.locked })
+                  }}
+                >
+                  <Lock />
+                  <span>작도 잠금</span>
+                  {doc.locked && <Check />}
+                </button>
+                <button className="option" onClick={() => setMenu('magnet')}>
+                  <Magnet />
+                  <span>{magnets[magnet]}</span>
+                  <ChevronRight />
+                </button>
+                <button
+                  className="option red"
+                  disabled={!drawings.length || doc.locked}
+                  onClick={() => setMenu('clear')}
+                >
+                  <Trash2 />
+                  <span>작도 전체 삭제 ({drawings.length})</span>
+                </button>
+                <div className="option">
+                  <Cloud />
+                  <span>
+                    {status}
+                    <small>시각과 1D 등락률은 UTC 기준</small>
+                  </span>
+                </div>
+                {conflict && (
+                  <>
+                    <button className="option" onClick={() => choose('remote')}>
+                      서버 저장본 불러오기
+                    </button>
+                    <button className="option" onClick={() => choose('local')}>
+                      이 기기 저장본으로 서버 갱신
+                    </button>
+                  </>
+                )}
+                <p>
+                  과거 차트는 2022.11.07 주봉을 끝까지 포함합니다. 시간봉에서는 11월 13일까지 볼 수
+                  있어요.
+                </p>
+                <p>
+                  두 손가락으로 확대 · 길게 눌러 십자선 이동 · 작도를 탭해 선택 후 끌어서 수정 · 가격축을
+                  끌어 배율 조절 · 두 번 탭해 초기화
+                </p>
+              </>
+            )}
+            {menu === 'clear' && (
+              <>
+                <p>두 차트의 작도 {drawings.length}개를 모두 지울까요?</p>
+                <button
+                  className="option red"
+                  onClick={() => {
+                    commit([])
+                    cancel()
+                  }}
+                >
+                  모두 삭제
+                </button>
+              </>
+            )}
+            {menu === 'connection' && (
+              <>
+                <div className="option">
+                  <Diamond />
+                  <span>
+                    Binance BTCUSDT 무기한
+                    <small>
+                      {states[feed.status]} · 1시간봉 {feed.data.length.toLocaleString()}개
+                    </small>
+                  </span>
+                </div>
+                <p>
+                  {feed.lastUpdate
+                    ? '마지막 시세 수신 ' + new Date(feed.lastUpdate).toLocaleString('ko-KR')
+                    : '최근 실시간 시세를 기다리는 중입니다.'}
+                </p>
+                <button
+                  className="option"
+                  onClick={() => {
+                    setReload(reload + 1)
+                    setMenu(undefined)
+                  }}
+                >
+                  <RefreshCw /> 다시 연결
+                </button>
+              </>
+            )}
+          </section>
+        </div>
+      )}
+    </main>
+  )
+}

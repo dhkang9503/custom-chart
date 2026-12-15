@@ -1,0 +1,460 @@
+import {
+  clamp,
+  date,
+  price,
+  percent,
+  ratios,
+  closest,
+  type Candle,
+  type Drawing,
+  type Coords,
+  type Point,
+  type XY,
+  DAY,
+  HOUR,
+} from './model.ts'
+
+type Ctx = CanvasRenderingContext2D
+export const up = '#21c5a1',
+  down = '#f46477'
+const muted = '#8c98aa',
+  grid = '#202733',
+  ink = '#edf1f8',
+  accent = '#ffb455'
+const fibColors = ['#a2afc3', '#fa748f', '#ffb55c', '#f6da79', '#37cf9f', '#5bbeee', '#a2afc3']
+const typeface = 'ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace'
+export const axis = 69,
+  bottom = 24
+
+function line(ctx: Ctx, a: XY, b: XY, color: string, width = 1, dash: number[] = []) {
+  ctx.strokeStyle = color
+  ctx.lineWidth = width
+  ctx.setLineDash(dash)
+  ctx.beginPath()
+  ctx.moveTo(a.x, a.y)
+  ctx.lineTo(b.x, b.y)
+  ctx.stroke()
+  ctx.setLineDash([])
+}
+function text(
+  ctx: Ctx,
+  label: string,
+  x: number,
+  y: number,
+  color = muted,
+  align: CanvasTextAlign = 'left',
+  size = 11,
+) {
+  ctx.fillStyle = color
+  ctx.font = size + 'px ' + typeface
+  ctx.textAlign = align
+  ctx.textBaseline = 'middle'
+  ctx.fillText(label, x, y)
+}
+function chip(ctx: Ctx, label: string, x: number, y: number, bg: string, fg = ink, width?: number) {
+  ctx.font = '11px ' + typeface
+  const w = width ?? ctx.measureText(label).width + 12
+  ctx.fillStyle = bg
+  ctx.beginPath()
+  ctx.roundRect(x - w / 2, y - 9.5, w, 19, 3)
+  ctx.fill()
+  text(ctx, label, x, y + 0.5, fg, 'center')
+}
+function dot(ctx: Ctx, pos: XY, color: string, r: number) {
+  ctx.beginPath()
+  ctx.arc(pos.x, pos.y, r, 0, 2 * Math.PI)
+  ctx.fillStyle = '#0c111b'
+  ctx.fill()
+  ctx.lineWidth = 1.7
+  ctx.strokeStyle = color
+  ctx.stroke()
+}
+
+type Segment = [XY, XY]
+function segments(d: Drawing, co: Coords): Segment[] {
+  const [a, b, c] = d.points.map(co.xy)
+  if (d.tool === 'horizontal')
+    return [
+      [
+        { x: 0, y: a.y },
+        { x: co.w, y: a.y },
+      ],
+    ]
+  if (!b) return []
+  switch (d.tool) {
+    case 'box':
+    case 'measure': {
+      const top = { x: b.x, y: a.y },
+        bot = { x: a.x, y: b.y }
+      return [
+        [a, top],
+        [top, b],
+        [b, bot],
+        [bot, a],
+      ]
+    }
+    case 'fib':
+      return ratios.map((r) => {
+        const y = d.flip ? a.y + r * (b.y - a.y) : b.y + r * (a.y - b.y)
+        return [
+          { x: Math.min(a.x, b.x), y },
+          { x: d.ray ? co.w : Math.max(a.x, b.x), y },
+        ]
+      })
+    case 'line': {
+      if (!d.ray || b.x === a.x) return [[a, b]]
+      const x = b.x > a.x ? co.w : 0
+      return [[a, { x, y: a.y + ((b.y - a.y) * (x - a.x)) / (b.x - a.x) }]]
+    }
+    case 'channel': {
+      if (!c) return [[a, b]]
+      return [
+        [a, b],
+        [c, { x: c.x + b.x - a.x, y: c.y + b.y - a.y }],
+      ]
+    }
+  }
+}
+function distance(p: XY, [a, b]: Segment) {
+  const dx = b.x - a.x,
+    dy = b.y - a.y
+  const k = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1)
+  return Math.hypot(p.x - a.x - k * dx, p.y - a.y - k * dy)
+}
+export function hit(drawings: Drawing[], co: Coords, mouse: XY, selected?: string) {
+  const ordered = drawings
+    .slice()
+    .reverse()
+    .sort((a, b) => Number(b.id === selected) - Number(a.id === selected))
+  for (const d of ordered) {
+    const i = d.points.findIndex((p) => Math.hypot(co.xy(p).x - mouse.x, co.y(p.p) - mouse.y) < 13)
+    if (i >= 0) return { d, index: i }
+    if (segments(d, co).some((s) => distance(mouse, s) < 8)) return { d, index: -1 }
+  }
+}
+
+function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step: number) {
+  const segs = segments(d, co)
+  const [a, b] = d.points.map(co.xy)
+  const color = d.projected ? '#c49bff' : d.tool === 'measure' ? '#75dccc' : '#6fa7ff'
+  const dash = d.projected ? [5, 4] : []
+  if (b && (d.tool === 'box' || d.tool === 'measure')) {
+    ctx.fillStyle = color + '22'
+    ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y)
+    if (d.tool === 'measure') {
+      const [start, end] = d.points
+      const delta = end.p - start.p
+      const label =
+        price(delta) +
+        '  ' +
+        percent((delta / start.p) * 100) +
+        '  ·  ' +
+        Math.abs(Math.round((end.t - start.t) / step)) +
+        '봉'
+      chip(
+        ctx,
+        label,
+        clamp((a.x + b.x) / 2, 105, co.w - 105),
+        clamp(Math.min(a.y, b.y) - 14, 12, co.h - 12),
+        '#23475b',
+      )
+      line(ctx, a, b, color, 1, [3, 3])
+    }
+  }
+  if (b && d.tool === 'fib') {
+    line(ctx, a, b, '#a7b4c6', 1, [4, 5])
+    for (const [i, [from, to]] of segs.entries()) {
+      const tint = d.projected ? color : fibColors[i]
+      if (i) {
+        ctx.fillStyle = tint + '10'
+        ctx.fillRect(from.x, from.y, to.x - from.x, segs[i - 1][0].y - from.y)
+      }
+      line(ctx, from, to, tint, selected ? 1.7 : 1, dash)
+      if (to.x < 0 || from.x > co.w) continue
+      const [p, q] = d.flip ? [d.points[1], d.points[0]] : d.points
+      const label = ratios[i] + '  ' + price(q.p + ratios[i] * (p.p - q.p))
+      const spacing = Math.abs(a.y - b.y)
+      if (spacing < 120 && i % 2 !== 0) continue
+      if (spacing < 58 && i !== 0 && i !== 6) continue
+      if (spacing < 18 && i === 6) continue
+      const lx = clamp(from.x + 4, 4, co.w - 110)
+      const ly = from.y < 14 ? from.y + 8 : from.y - 7
+      ctx.fillStyle = '#0e131dd9'
+      ctx.fillRect(lx - 2, ly - 6, label.length * 6.4 + 4, 12)
+      text(ctx, label, lx, ly, tint, 'left', 10.5)
+    }
+  } else {
+    for (const [a, b] of segs) line(ctx, a, b, color, selected ? 2.1 : 1.45, dash)
+    if (d.tool === 'horizontal') chip(ctx, price(d.points[0].p), co.w - 39, a.y, '#315388')
+  }
+  if (selected) for (const p of d.points) dot(ctx, co.xy(p), ink, 5)
+}
+
+function ticks(span: number, pixels: number, gap: number) {
+  const raw = (span * gap) / pixels
+  const power = 10 ** Math.floor(Math.log10(raw))
+  return ([1, 2, 2.5, 5, 10].find((n) => n * power >= raw) ?? 10) * power
+}
+function timeGrid(ctx: Ctx, co: Coords) {
+  const { w, h, view } = co
+  const min = co.t(0),
+    max = co.t(w)
+  const gap = (view.span * (w < 500 ? 64 : 102)) / w
+  const byMonths = gap >= 28 * DAY
+  const interval =
+    [
+      HOUR,
+      2 * HOUR,
+      4 * HOUR,
+      6 * HOUR,
+      12 * HOUR,
+      DAY,
+      2 * DAY,
+      3 * DAY,
+      4 * DAY,
+      7 * DAY,
+      10 * DAY,
+      14 * DAY,
+      21 * DAY,
+      28 * DAY,
+    ].find((x) => x >= gap) ?? 28 * DAY
+  const months = [1, 2, 3, 4, 6, 12, 24, 48, 96].find((n) => n * 31 * DAY >= gap) ?? 120
+  const start = new Date(min)
+  let month = Math.floor(start.getUTCMonth() / months) * months
+  let t = byMonths ? Date.UTC(start.getUTCFullYear(), month) : Math.ceil(min / interval) * interval
+  for (; t < max; t = byMonths ? Date.UTC(start.getUTCFullYear(), (month += months)) : t + interval) {
+    const x = Math.round(co.x(t)) + 0.5
+    if (x < 22 || x > w - 20) continue
+    const stamp = new Date(t).toISOString()
+    const label = byMonths
+      ? stamp.slice(0, 7).replace('-', '.')
+      : interval < DAY && stamp.slice(11, 16) !== '00:00'
+        ? stamp.slice(11, 16)
+        : stamp.slice(5, 10).replace('-', '/')
+    line(ctx, { x, y: 0 }, { x, y: h }, grid)
+    text(ctx, label, x, h + 12, muted, 'center', 10.5)
+  }
+}
+function compress(bars: Candle[], co: Coords) {
+  if (bars.length <= co.w) return bars
+  const reduced: Candle[] = []
+  for (const bar of bars) {
+    const last = reduced.at(-1)
+    if (last && Math.floor(co.x(last.t)) === Math.floor(co.x(bar.t))) {
+      last.h = Math.max(last.h, bar.h)
+      last.l = Math.min(last.l, bar.l)
+      last.c = bar.c
+      last.v += bar.v
+    } else reduced.push({ ...bar })
+  }
+  return reduced
+}
+
+export type PaintOptions = {
+  step: number
+  bars: Candle[]
+  co: Coords
+  drawings: Drawing[]
+  selected?: string
+  anchors: Point[]
+  cursor?: Point
+  snapped: boolean
+  volume: boolean
+  lineMode: boolean
+  base?: number
+  ghost?: XY[]
+  loupe?: XY
+  marker: string
+}
+export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
+  const ctx = canvas.getContext('2d')!
+  const {
+    co,
+    step,
+    drawings,
+    selected,
+    anchors,
+    cursor,
+    snapped,
+    volume,
+    base,
+    lineMode,
+    ghost,
+    loupe,
+  } = options
+  const { w, h } = co
+  if (w < 1 || h < 1) return
+  const ratio = Math.min(3, window.devicePixelRatio || 1)
+  const cw = Math.round((w + axis) * ratio),
+    ch = Math.round((h + bottom) * ratio)
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw
+    canvas.height = ch
+  }
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
+  ctx.fillStyle = '#0e131d'
+  ctx.fillRect(0, 0, w + axis, h + bottom)
+  const bars = compress(options.bars, co)
+  const last = options.bars.at(-1)
+  const format = (n: number) =>
+    base ? percent((n / base - 1) * 100) : price(n, co.scale.range < 70 ? 1 : 0)
+  const increment = ticks(co.scale.range, h, h < 220 ? 32 : 41)
+  timeGrid(ctx, co)
+  const lastY = last ? co.y(last.c) : -100
+  for (let n = Math.ceil(co.p(h) / increment) * increment; n < co.p(0); n += increment) {
+    const y = Math.round(co.y(n)) + 0.5
+    if (y < 8 || y > h - 7) continue
+    line(ctx, { x: 0, y }, { x: w, y }, grid)
+    if (Math.abs(lastY - y) > 19) text(ctx, format(n), w + axis - 7, y, muted, 'right')
+  }
+  line(ctx, { x: w + 0.5, y: 0 }, { x: w + 0.5, y: h }, grid)
+  line(ctx, { x: 0, y: h + 0.5 }, { x: w, y: h + 0.5 }, grid)
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(0, 0, w, h)
+  ctx.clip()
+  const spacing = (w * step) / co.view.span
+  const width = clamp(spacing * 0.7, 1, 34)
+  let maxVol = 1,
+    high = bars[0],
+    low = bars[0]
+  for (const b of bars) {
+    maxVol = Math.max(maxVol, b.v)
+    if (b.h > high.h) high = b
+    if (b.l < low.l) low = b
+  }
+  for (const b of bars) {
+    const x = co.x(b.t)
+    const color = b.c >= b.o ? up : down
+    if (volume) {
+      ctx.fillStyle = color + '49'
+      ctx.fillRect(x - width / 2, h, width, (-b.v / maxVol) * h * 0.15)
+    }
+    if (!lineMode) {
+      ctx.fillStyle = color
+      ctx.fillRect(x - 0.5, co.y(b.h), 1, Math.max(0.75, co.y(b.l) - co.y(b.h)))
+      ctx.fillRect(
+        x - width / 2,
+        Math.min(co.y(b.c), co.y(b.o)),
+        width,
+        Math.max(1, Math.abs(co.y(b.c) - co.y(b.o))),
+      )
+    }
+  }
+  function curve(points: XY[], color: string, dashed = false) {
+    if (!points.length) return
+    ctx.beginPath()
+    for (const p of points) ctx.lineTo(p.x, p.y)
+    ctx.strokeStyle = color
+    ctx.setLineDash(dashed ? [4, 3] : [])
+    ctx.lineWidth = 1.55
+    ctx.stroke()
+    ctx.setLineDash([])
+  }
+  if (lineMode)
+    curve(
+      bars.map((b) => ({ x: co.x(b.t), y: co.y(b.c) })),
+      options.marker,
+    )
+  if (ghost) curve(ghost, '#b59afd', true)
+  if (last && lastY >= 0 && lastY <= h)
+    line(ctx, { x: 0, y: lastY }, { x: w, y: lastY }, (last.c >= last.o ? up : down) + 'a0', 1, [3, 4])
+  if (bars.length > 4 && !drawings.length && h >= 148) {
+    for (const [b, p, dy] of [
+      [high, high.h, -12],
+      [low, low.l, 12],
+    ] as const) {
+      const x = co.x(b.t),
+        y = co.y(p)
+      if (y < 0 || y > h) continue
+      const right = x < w * 0.58
+      line(ctx, { x, y }, { x: x + (right ? 8 : -8), y: y + dy * 0.72 }, '#8391a5')
+      text(
+        ctx,
+        price(p),
+        x + (right ? 11 : -11),
+        clamp(y + dy, 8, h - 8),
+        '#bdc8d8',
+        right ? 'left' : 'right',
+        10.5,
+      )
+    }
+  }
+  for (const d of drawings) paintDrawing(ctx, d, co, d.id === selected, step)
+  for (const [i, anchor] of anchors.entries()) {
+    const pos = co.xy(anchor)
+    line(ctx, { x: pos.x, y: 0 }, { x: pos.x, y: h }, accent + '99', 1, [3, 5])
+    dot(ctx, pos, accent, 5)
+    chip(ctx, i === 0 ? 'A' : 'B', pos.x, clamp(pos.y - 19, 12, h - 12), accent, '#16191e')
+  }
+  if (cursor) {
+    const pos = co.xy(cursor)
+    line(ctx, { x: pos.x, y: 0 }, { x: pos.x, y: h }, '#adb8c9', 1, [4, 4])
+    line(ctx, { x: 0, y: pos.y }, { x: w, y: pos.y }, '#adb8c9', 1, [4, 4])
+    dot(ctx, pos, snapped ? accent : ink, snapped ? 6 : 3.5)
+    const cursorTime = co.t(pos.x)
+    const bar = closest(options.bars, cursorTime)
+    if (bar && Math.abs(bar.t - cursorTime) <= step / 2 && h > 100) {
+      const label =
+        'O ' +
+        price(bar.o, 0) +
+        '  H ' +
+        price(bar.h, 0) +
+        '  L ' +
+        price(bar.l, 0) +
+        '  C ' +
+        price(bar.c, 0)
+      if (w > 250) chip(ctx, label, Math.min(146, w / 2), pos.y < 36 ? h - 14 : 14, '#1a2534ed')
+    }
+  }
+  ctx.restore()
+  if (last && lastY > 0 && lastY < h)
+    chip(
+      ctx,
+      base ? format(last.c) : price(last.c),
+      w + axis / 2,
+      clamp(lastY, 10, h - 10),
+      last.c >= last.o ? up : down,
+      '#081315',
+      axis - 2,
+    )
+  if (cursor) {
+    const pos = co.xy(cursor)
+    const label =
+      date(cursor.t) + (step < DAY ? ' ' + new Date(cursor.t).toISOString().slice(11, 16) : '')
+    if (pos.x >= 0 && pos.x <= w) chip(ctx, label, clamp(pos.x, 63, w - 63), h + 12, '#38475d')
+    if (pos.y >= 0 && pos.y <= h)
+      chip(
+        ctx,
+        base ? format(cursor.p) : price(cursor.p),
+        w + axis / 2,
+        clamp(pos.y, 10, h - 10),
+        '#435269',
+        ink,
+        axis - 2,
+      )
+  }
+  if (loupe && cursor && h > 125) {
+    const x = clamp(loupe.x + (loupe.x > w / 2 ? -76 : 76), 47, w - 47)
+    const y = clamp(loupe.y - 70, 47, h - 47)
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(x, y, 42, 0, Math.PI * 2)
+    ctx.clip()
+    ctx.drawImage(
+      canvas,
+      (co.xy(cursor).x - 21) * ratio,
+      (co.y(cursor.p) - 21) * ratio,
+      42 * ratio,
+      42 * ratio,
+      x - 42,
+      y - 42,
+      84,
+      84,
+    )
+    ctx.restore()
+    ctx.strokeStyle = accent
+    ctx.lineWidth = 1.4
+    ctx.stroke()
+  }
+}

@@ -1,0 +1,343 @@
+import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointer } from 'react'
+import { Maximize2, Minimize2, RotateCcw } from 'lucide-react'
+import { axis, bottom, hit, render } from './draw.ts'
+import {
+  clamp,
+  coordinates,
+  date,
+  fullView,
+  price,
+  snap,
+  bucket,
+  SPLIT,
+  PAST_END,
+  START,
+  visibleBars,
+  type Candle,
+  type Drawing,
+  type Magnet,
+  type Point,
+  type Side,
+  type View,
+  type XY,
+  type Scale,
+  DAY,
+} from './model.ts'
+
+export type Cursor = { side: Side; point: Point; snapped: boolean }
+type Props = {
+  side: Side
+  data: Candle[]
+  step: number
+  view: View
+  scale: Scale
+  volume: boolean
+  lineMode: boolean
+  base?: number
+  ghost?: Candle[]
+  expanded: boolean
+  anchors: Point[]
+  cursor?: Cursor
+  drawings: Drawing[]
+  draft?: Drawing
+  selected?: string
+  placing: boolean
+  locked: boolean
+  magnet: Magnet
+  onView: (view: View) => void
+  onCursor: (cursor?: Cursor) => void
+  onPlace: (p: Point) => void
+  onSelect: (id?: string) => void
+  onEdit: (d: Drawing) => void
+  onExpand: () => void
+  onReset: () => void
+}
+type Gesture = {
+  origin: XY
+  view: View
+  scale: Scale
+  start: number
+  mode: 'pan' | 'draw' | 'edit' | 'scale' | 'inspect' | 'pinch' | 'cancel'
+  target?: { d: Drawing; index: number }
+  distance?: number
+}
+const distance = (a: XY, b: XY) => Math.hypot(a.x - b.x, a.y - b.y)
+const midpoint = (a: XY, b: XY) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
+function position(event: ReactPointer<HTMLCanvasElement>): XY {
+  const rect = event.currentTarget.getBoundingClientRect()
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+}
+
+export default function Chart(props: Props) {
+  const { data, side, step, view, scale, expanded, drawings, draft, cursor, selected, anchors } = props
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [size, setSize] = useState({ w: 1, h: 1 })
+  const [loupe, setLoupe] = useState<XY>()
+  const [editing, setEditing] = useState<Drawing>()
+  const pointers = useRef(new Map<number, XY>())
+  const gesture = useRef<Gesture | null>(null)
+  const editRef = useRef<Drawing | undefined>(undefined)
+  const longPress = useRef(0)
+  const lastTap = useRef<{ time: number; pos: XY }>({ time: 0, pos: { x: 0, y: 0 } })
+  const { w, h } = size
+  const co = coordinates(w, h, view, scale, step)
+  const bars = visibleBars(data, view, step)
+  const marker = side === 0 ? '#8ba9ff' : '#36cead'
+  const start = side === 0 ? START : SPLIT,
+    end = side === 0 ? bucket(PAST_END - 1, step) : Date.now()
+  const label = side === 0 ? '과거' : '현재'
+
+  useLayoutEffect(() => {
+    const el = canvas.current!
+    const observer = new ResizeObserver(([entry]) => {
+      setSize({
+        w: Math.max(1, entry.contentRect.width - axis),
+        h: Math.max(1, entry.contentRect.height - bottom),
+      })
+    })
+    observer.observe(el)
+    return () => {
+      observer.disconnect()
+      clearTimeout(longPress.current)
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const active = editing ? drawings.map((d) => (d.id === editing.id ? editing : d)) : drawings.slice()
+    if (draft) {
+      const next = cursor ? [...draft.points, cursor.point] : draft.points
+      active.push({ ...draft, points: next })
+    }
+    render(canvas.current!, {
+      co,
+      step,
+      bars,
+      marker,
+      anchors,
+      drawings: active,
+      selected: draft?.id ?? selected,
+      volume: props.volume,
+      lineMode: props.lineMode,
+      base: props.base,
+      loupe,
+      cursor: cursor?.point,
+      snapped: !!cursor?.snapped,
+      ghost: props.ghost && visibleBars(props.ghost, view, step).map((b) => co.xy({ t: b.t, p: b.c })),
+    })
+  })
+  function zoom(from: View, factor: number, oldX: number, newX: number) {
+    const span = clamp(from.span * factor, step * 6, Math.max(fullView(side, step).span * 2, from.span))
+    const center = from.center + (oldX / w - 0.5) * from.span - (newX / w - 0.5) * span
+    props.onView({ center, span, scale: from.scale })
+  }
+  function scalePrice(from: View, initial: Scale, factor: number) {
+    props.onView({
+      ...from,
+      scale: { mid: initial.mid, range: clamp(initial.range * factor, 1, 5000000) },
+    })
+  }
+  const wheelHandler = useRef<(event: WheelEvent) => void>(() => {})
+  wheelHandler.current = (event) => {
+    event.preventDefault()
+    const x = event.clientX - canvas.current!.getBoundingClientRect().left
+    const factor = Math.exp(clamp(event.deltaY * 0.0018, -0.45, 0.45))
+    props.onCursor()
+    if (x >= w) scalePrice(view, scale, factor)
+    else zoom(view, factor, x, x)
+  }
+  useLayoutEffect(() => {
+    const el = canvas.current!
+    const listener = (event: WheelEvent) => wheelHandler.current(event)
+    el.addEventListener('wheel', listener, { passive: false })
+    return () => el.removeEventListener('wheel', listener)
+  }, [])
+  function inspect(pos: XY, magnet: Magnet) {
+    const result = snap({ x: clamp(pos.x, 0, w), y: clamp(pos.y, 0, h) }, co, data, magnet)
+    props.onCursor({ side, ...result })
+    return result.point
+  }
+  function down(event: ReactPointer<HTMLCanvasElement>) {
+    if (event.button !== 0 || !data.length) return
+    const pos = position(event)
+    event.currentTarget.setPointerCapture(event.pointerId)
+    pointers.current.set(event.pointerId, pos)
+    const common = { origin: pos, view, scale, start: performance.now() }
+    if (pointers.current.size > 1) {
+      clearTimeout(longPress.current)
+      const [a, b] = pointers.current.values()
+      gesture.current = {
+        ...common,
+        mode: 'pinch',
+        origin: midpoint(a, b),
+        distance: Math.max(5, distance(a, b)),
+      }
+      setEditing(undefined)
+      editRef.current = undefined
+      setLoupe(undefined)
+      props.onCursor()
+      return
+    }
+    if (pos.x >= w) {
+      gesture.current = { ...common, mode: 'scale' }
+      return
+    }
+    if (props.placing) {
+      gesture.current = { ...common, mode: 'draw' }
+      inspect(pos, props.magnet)
+      if (event.pointerType === 'touch') setLoupe(pos)
+      return
+    }
+    const target = hit(drawings, co, pos, selected)
+    if (target && !props.locked && target.d.id === selected) {
+      gesture.current = { ...common, mode: 'edit', target }
+      return
+    }
+    gesture.current = { ...common, mode: 'pan', target: props.locked ? undefined : target }
+    longPress.current = window.setTimeout(() => {
+      if (gesture.current?.mode === 'pan') {
+        gesture.current.mode = 'inspect'
+        inspect(pos, 'off')
+      }
+    }, 330)
+  }
+  function edit(g: Gesture, pos: XY, touch: boolean) {
+    const { d, index } = g.target!
+    const points = d.points.slice()
+    if (index >= 0) {
+      points[index] = inspect(pos, props.magnet)
+      if (touch) setLoupe(pos)
+    } else {
+      const dt = co.t(pos.x) - co.t(g.origin.x),
+        dp = co.p(pos.y) - co.p(g.origin.y)
+      points.forEach((p, i) => {
+        points[i] = { t: p.t + dt, p: p.p + dp }
+      })
+    }
+    editRef.current = { ...d, points }
+    setEditing(editRef.current)
+  }
+  function move(event: ReactPointer<HTMLCanvasElement>) {
+    const pos = position(event)
+    const g = gesture.current
+    if (!g || !pointers.current.has(event.pointerId)) {
+      if (!g && event.pointerType === 'mouse' && pos.x < w && pos.y < h)
+        inspect(pos, props.placing ? props.magnet : 'off')
+      return
+    }
+    pointers.current.set(event.pointerId, pos)
+    if (distance(pos, g.origin) > 4) clearTimeout(longPress.current)
+    if (g.mode === 'pinch') {
+      const [a, b] = pointers.current.values()
+      if (a && b) zoom(g.view, g.distance! / Math.max(distance(a, b), 5), g.origin.x, midpoint(a, b).x)
+    } else if (g.mode === 'draw' || g.mode === 'inspect') {
+      inspect(pos, g.mode === 'draw' ? props.magnet : 'off')
+      if (g.mode === 'draw' && event.pointerType === 'touch') setLoupe(pos)
+    } else if (g.mode === 'edit' && distance(pos, g.origin) > 2)
+      edit(g, pos, event.pointerType === 'touch')
+    else if (g.mode === 'scale') scalePrice(g.view, g.scale, Math.exp((pos.y - g.origin.y) * 0.008))
+    else if (g.mode === 'pan' && distance(pos, g.origin) > 4) {
+      props.onCursor()
+      const center = g.view.center - ((pos.x - g.origin.x) * g.view.span) / w
+      const manual = g.view.scale
+        ? { ...g.scale, mid: g.scale.mid + ((pos.y - g.origin.y) * g.scale.range) / h }
+        : undefined
+      props.onView({ ...g.view, center, scale: manual })
+    }
+  }
+  function up(event: ReactPointer<HTMLCanvasElement>, cancel = false) {
+    clearTimeout(longPress.current)
+    pointers.current.delete(event.pointerId)
+    const g = gesture.current
+    if (!g) return
+    const pos = position(event)
+    if (!cancel) {
+      if (g.mode === 'draw') {
+        const p = inspect(pos, props.magnet)
+        props.onPlace(p)
+        props.onCursor()
+      }
+      if (g.mode === 'edit' && editRef.current) {
+        props.onEdit(editRef.current)
+        props.onCursor()
+      }
+      if ((g.mode === 'pan' || g.mode === 'scale') && distance(pos, g.origin) < 5) {
+        const last = lastTap.current
+        if (g.start - last.time < 310 && distance(pos, last.pos) < 22) {
+          if (g.mode === 'scale') props.onView({ ...view, scale: undefined })
+          else props.onReset()
+          props.onCursor()
+          lastTap.current.time = 0
+        } else {
+          lastTap.current = { time: g.start, pos }
+          props.onSelect(g.target?.d.id)
+          if (g.target) props.onCursor()
+          else if (g.mode === 'pan') inspect(pos, 'off')
+        }
+      }
+    }
+    gesture.current = pointers.current.size ? { ...g, mode: 'cancel' } : null
+    setLoupe(undefined)
+    setEditing(undefined)
+    editRef.current = undefined
+  }
+  const rangeStart = bars[0]?.t ?? start,
+    rangeEnd = bars.at(-1)?.t ?? end
+  const showFull =
+    view.span >= fullView(side, step).span * 0.99 &&
+    Math.abs(view.center - fullView(side, step).center) < view.span * 0.02
+  const periodText = (t: number) =>
+    date(t) +
+    (step < DAY && !showFull && view.span < DAY * 3 ? ' ' + new Date(t).toISOString().slice(11, 16) : '')
+  const delta = bars.length ? (bars.at(-1)!.c / bars[0].o - 1) * 100 : 0
+  return (
+    <section className={'panel side' + side} aria-label={label + ' 차트'}>
+      <div className="panel-title">
+        <strong>
+          <i />
+          {label} 사이클
+        </strong>
+        <span className="range">
+          {periodText(showFull ? start : rangeStart)} <em>–</em>{' '}
+          {showFull && side === 1 ? '현재' : periodText(showFull ? end : rangeEnd)}
+        </span>
+        <span className={'rangeDelta ' + (delta >= 0 ? 'green' : 'red')}>
+          {delta >= 0 ? '+' : ''}
+          {price(delta, 1)}%
+        </span>
+        <div className="spacer" />
+        {view.scale && (
+          <button className="auto" onClick={() => props.onView({ ...view, scale: undefined })}>
+            자동
+          </button>
+        )}
+        <button
+          aria-label={label + ' 차트 ' + (expanded ? '축소' : '확대')}
+          title="차트 확대 / 축소"
+          onClick={props.onExpand}
+        >
+          {expanded ? <Minimize2 /> : <Maximize2 />}
+        </button>
+      </div>
+      <div className="plot">
+        <canvas
+          ref={canvas}
+          aria-label={label + ' BTCUSDT 캔들'}
+          className={props.placing ? 'drawing' : ''}
+          onPointerDown={down}
+          onPointerMove={move}
+          onPointerUp={(e) => up(e)}
+          onPointerCancel={(e) => up(e, true)}
+          onPointerLeave={(e) => {
+            if (!gesture.current && e.pointerType === 'mouse') props.onCursor()
+          }}
+        />
+        {!bars.length && data.length > 0 && (
+          <button className="recenter" onClick={props.onReset}>
+            <RotateCcw />
+            차트로 돌아가기
+          </button>
+        )}
+      </div>
+    </section>
+  )
+}
