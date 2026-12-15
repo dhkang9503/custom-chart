@@ -70,7 +70,7 @@ test('Weak snap is limited to 10 CSS pixels and strong snap always uses a candle
   assert.equal(snap({ x: 100, y: 69 }, co, [first], 'strong').point.p, 120)
   assert.equal(snap({ x: 100, y: 79 }, co, [first], 'off').point.p, 121)
 })
-test('Only 0 to 1 Fibonacci levels can be picked, including reversed rays', () => {
+test('Fibonacci levels stop at both anchors, including saved rays and reversed copies', () => {
   assert.deepEqual(ratios, [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1])
   const d = {
     tool: 'fib',
@@ -81,6 +81,14 @@ test('Only 0 to 1 Fibonacci levels can be picked, including reversed rays', () =
     ray: true,
     flip: true,
   }
-  assert.equal(hit([d], co, { x: 190, y: 100 }).index, -1)
-  assert.equal(hit([d], co, { x: 190, y: 15 }), undefined)
+  for (const fib of [
+    d,
+    { tool: 'fib', points: d.points },
+    { ...d, points: d.points.slice().reverse(), projected: true },
+  ]) {
+    assert.equal(hit([fib], co, { x: 120, y: 100 }).index, -1)
+    assert.equal(hit([fib], co, { x: 120, y: 15 }), undefined)
+    assert.equal(hit([fib], co, { x: 80, y: 100 }), undefined)
+    assert.equal(hit([fib], co, { x: 190, y: 100 }), undefined)
+  }
 })

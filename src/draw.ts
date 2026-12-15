@@ -98,7 +98,7 @@ function segments(d: Drawing, co: Coords): Segment[] {
         const y = d.flip ? a.y + r * (b.y - a.y) : b.y + r * (a.y - b.y)
         return [
           { x: Math.min(a.x, b.x), y },
-          { x: d.ray ? co.w : Math.max(a.x, b.x), y },
+          { x: Math.max(a.x, b.x), y },
         ]
       })
     case 'line': {
@@ -163,6 +163,11 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
   }
   if (b && d.tool === 'fib') {
     line(ctx, a, b, '#a7b4c6', 1, [4, 5])
+    const [p, q] = d.flip ? [d.points[1], d.points[0]] : d.points
+    const spacing = Math.abs(a.y - b.y)
+    const lx = Math.max(0, Math.min(a.x, b.x)) + 4
+    const available = Math.min(co.w, Math.max(a.x, b.x)) - lx - 4
+    ctx.font = '10.5px ' + typeface
     for (const [i, [from, to]] of segs.entries()) {
       const tint = d.projected ? color : fibColors[i]
       if (i) {
@@ -170,17 +175,17 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
         ctx.fillRect(from.x, from.y, to.x - from.x, segs[i - 1][0].y - from.y)
       }
       line(ctx, from, to, tint, selected ? 1.7 : 1, dash)
-      if (to.x < 0 || from.x > co.w) continue
-      const [p, q] = d.flip ? [d.points[1], d.points[0]] : d.points
-      const label = ratios[i] + '  ' + price(q.p + ratios[i] * (p.p - q.p))
-      const spacing = Math.abs(a.y - b.y)
+      if (available <= 0) continue
       if (spacing < 120 && i % 2 !== 0) continue
       if (spacing < 58 && i !== 0 && i !== 6) continue
       if (spacing < 18 && i === 6) continue
-      const lx = clamp(from.x + 4, 4, co.w - 110)
+      const full = ratios[i] + '  ' + price(q.p + ratios[i] * (p.p - q.p))
+      const label = ctx.measureText(full).width <= available ? full : String(ratios[i])
+      const width = ctx.measureText(label).width
+      if (width > available) continue
       const ly = from.y < 14 ? from.y + 8 : from.y - 7
       ctx.fillStyle = '#0e131dd9'
-      ctx.fillRect(lx - 2, ly - 6, label.length * 6.4 + 4, 12)
+      ctx.fillRect(lx - 2, ly - 6, width + 4, 12)
       text(ctx, label, lx, ly, tint, 'left', 10.5)
     }
   } else {

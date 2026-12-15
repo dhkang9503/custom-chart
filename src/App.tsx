@@ -308,7 +308,7 @@ export default function App() {
       notify('같은 차트에서 다음 점을 찍어주세요.')
       return
     }
-    const d: Drawing = draft ?? { id: crypto.randomUUID(), side, tool, points: [], ray: tool === 'fib' }
+    const d: Drawing = draft ?? { id: crypto.randomUUID(), side, tool, points: [] }
     const next = { ...d, points: [...d.points, point] }
     if (next.points.length === pointCount[tool]) {
       commit([...drawings, next])
@@ -608,7 +608,7 @@ export default function App() {
               반전
             </button>
           )}
-          {['line', 'fib'].includes(active.tool) && (
+          {active.tool === 'line' && (
             <button onClick={() => edit({ ...active, ray: !active.ray })} aria-pressed={!!active.ray}>
               <MoveRight />
               연장
