@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.cache/
+public/data/
+.env*
+.dev.vars*
+.wrangler/
+*.tsbuildinfo
