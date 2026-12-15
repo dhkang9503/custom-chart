@@ -22,6 +22,8 @@ const muted = '#8c98aa',
   ink = '#edf1f8',
   accent = '#ffb455'
 const fibColors = ['#a2afc3', '#fa748f', '#ffb55c', '#f6da79', '#37cf9f', '#5bbeee', '#a2afc3']
+// Hex alpha for drawing strokes (50% / 70%) and small labels (85%).
+const drawingAlpha = { normal: '80', selected: 'b3', label: 'd9' }
 const typeface = 'ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace'
 export const axis = 69,
   bottom = 24
@@ -137,9 +139,10 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
   const segs = segments(d, co)
   const [a, b] = d.points.map(co.xy)
   const color = d.projected ? '#c49bff' : d.tool === 'measure' ? '#75dccc' : '#6fa7ff'
+  const alpha = selected ? drawingAlpha.selected : drawingAlpha.normal
   const dash = d.projected ? [5, 4] : []
   if (b && (d.tool === 'box' || d.tool === 'measure')) {
-    ctx.fillStyle = color + '22'
+    ctx.fillStyle = color + '11'
     ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y)
     if (d.tool === 'measure') {
       const [start, end] = d.points
@@ -156,13 +159,14 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
         label,
         clamp((a.x + b.x) / 2, 105, co.w - 105),
         clamp(Math.min(a.y, b.y) - 14, 12, co.h - 12),
-        '#23475b',
+        '#23475b' + alpha,
+        ink + drawingAlpha.label,
       )
-      line(ctx, a, b, color, 1, [3, 3])
+      line(ctx, a, b, color + alpha, 1, [3, 3])
     }
   }
   if (b && d.tool === 'fib') {
-    line(ctx, a, b, '#a7b4c6', 1, [4, 5])
+    line(ctx, a, b, '#a7b4c6' + alpha, 1, [4, 5])
     const [p, q] = d.flip ? [d.points[1], d.points[0]] : d.points
     const spacing = Math.abs(a.y - b.y)
     const lx = Math.max(0, Math.min(a.x, b.x)) + 4
@@ -171,10 +175,10 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
     for (const [i, [from, to]] of segs.entries()) {
       const tint = d.projected ? color : fibColors[i]
       if (i) {
-        ctx.fillStyle = tint + '10'
+        ctx.fillStyle = tint + '08'
         ctx.fillRect(from.x, from.y, to.x - from.x, segs[i - 1][0].y - from.y)
       }
-      line(ctx, from, to, tint, selected ? 1.7 : 1, dash)
+      line(ctx, from, to, tint + alpha, selected ? 1.7 : 1, dash)
       if (available <= 0) continue
       if (spacing < 120 && i % 2 !== 0) continue
       if (spacing < 58 && i !== 0 && i !== 6) continue
@@ -184,13 +188,14 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
       const width = ctx.measureText(label).width
       if (width > available) continue
       const ly = from.y < 14 ? from.y + 8 : from.y - 7
-      ctx.fillStyle = '#0e131dd9'
+      ctx.fillStyle = '#0e131d' + alpha
       ctx.fillRect(lx - 2, ly - 6, width + 4, 12)
-      text(ctx, label, lx, ly, tint, 'left', 10.5)
+      text(ctx, label, lx, ly, tint + drawingAlpha.label, 'left', 10.5)
     }
   } else {
-    for (const [a, b] of segs) line(ctx, a, b, color, selected ? 2.1 : 1.45, dash)
-    if (d.tool === 'horizontal') chip(ctx, price(d.points[0].p), co.w - 39, a.y, '#315388')
+    for (const [a, b] of segs) line(ctx, a, b, color + alpha, selected ? 2.1 : 1.45, dash)
+    if (d.tool === 'horizontal')
+      chip(ctx, price(d.points[0].p), co.w - 39, a.y, '#315388' + alpha, ink + drawingAlpha.label)
   }
   if (selected) for (const p of d.points) dot(ctx, co.xy(p), ink, 5)
 }
@@ -385,9 +390,16 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
   for (const d of drawings) paintDrawing(ctx, d, co, d.id === selected, step)
   for (const [i, anchor] of anchors.entries()) {
     const pos = co.xy(anchor)
-    line(ctx, { x: pos.x, y: 0 }, { x: pos.x, y: h }, accent + '99', 1, [3, 5])
+    line(ctx, { x: pos.x, y: 0 }, { x: pos.x, y: h }, accent + drawingAlpha.normal, 1, [3, 5])
     dot(ctx, pos, accent, 5)
-    chip(ctx, i === 0 ? 'A' : 'B', pos.x, clamp(pos.y - 19, 12, h - 12), accent, '#16191e')
+    chip(
+      ctx,
+      i === 0 ? 'A' : 'B',
+      pos.x,
+      clamp(pos.y - 19, 12, h - 12),
+      accent + drawingAlpha.selected,
+      '#16191e' + drawingAlpha.label,
+    )
   }
   if (cursorPos) {
     const pos = cursorPos
