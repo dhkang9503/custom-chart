@@ -63,10 +63,10 @@ function chip(ctx: Ctx, label: string, x: number, y: number, bg: string, fg = in
 function dot(ctx: Ctx, pos: XY, color: string, r: number) {
   ctx.beginPath()
   ctx.arc(pos.x, pos.y, r, 0, 2 * Math.PI)
-  ctx.fillStyle = '#0c111b'
+  ctx.fillStyle = '#0c111b20'
   ctx.fill()
   ctx.lineWidth = 1.7
-  ctx.strokeStyle = color
+  ctx.strokeStyle = color + 'cc'
   ctx.stroke()
 }
 
@@ -349,6 +349,16 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
       options.marker,
     )
   if (ghost) curve(ghost, '#b59afd', true)
+  // Leave the candle visible under the cursor, even when guides and handles overlap.
+  const cursorPos = cursor && co.xy(cursor)
+  if (cursorPos) {
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, 0, w, h)
+    ctx.moveTo(cursorPos.x + 7, cursorPos.y)
+    ctx.arc(cursorPos.x, cursorPos.y, 7, 0, 2 * Math.PI)
+    ctx.clip('evenodd')
+  }
   if (last && lastY >= 0 && lastY <= h)
     line(ctx, { x: 0, y: lastY }, { x: w, y: lastY }, (last.c >= last.o ? up : down) + 'a0', 1, [3, 4])
   if (bars.length > 4 && !drawings.length && h >= 148) {
@@ -379,10 +389,11 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
     dot(ctx, pos, accent, 5)
     chip(ctx, i === 0 ? 'A' : 'B', pos.x, clamp(pos.y - 19, 12, h - 12), accent, '#16191e')
   }
-  if (cursor) {
-    const pos = co.xy(cursor)
+  if (cursorPos) {
+    const pos = cursorPos
     line(ctx, { x: pos.x, y: 0 }, { x: pos.x, y: h }, '#adb8c9', 1, [4, 4])
     line(ctx, { x: 0, y: pos.y }, { x: w, y: pos.y }, '#adb8c9', 1, [4, 4])
+    ctx.restore()
     dot(ctx, pos, snapped ? accent : ink, snapped ? 6 : 3.5)
     const cursorTime = co.t(pos.x)
     const bar = closest(options.bars, cursorTime)
@@ -410,8 +421,8 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
       '#081315',
       axis - 2,
     )
-  if (cursor) {
-    const pos = co.xy(cursor)
+  if (cursor && cursorPos) {
+    const pos = cursorPos
     const label =
       date(cursor.t) + (step < DAY ? ' ' + new Date(cursor.t).toISOString().slice(11, 16) : '')
     if (pos.x >= 0 && pos.x <= w) chip(ctx, label, clamp(pos.x, 63, w - 63), h + 12, '#38475d')
