@@ -403,6 +403,54 @@ canvas.drawing {
 .mode button[aria-pressed='true'] svg {
   color: #ffb85d;
 }
+.anchor-title {
+  font-size: 12px;
+  margin-right: 6px;
+  color: var(--accent);
+}
+.anchor-ranges {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding: 12px 6px;
+  border-top: 1px solid #273041;
+}
+.anchor-ranges strong {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  color: var(--soft);
+  margin: 0 4px 3px;
+}
+.anchor-ranges button {
+  background: #202b3a;
+  color: #d8e1ef;
+  font-weight: 600;
+  min-height: 38px;
+}
+.anchor-ranges button[aria-pressed='true'] {
+  background: var(--accent);
+  color: #19140e;
+}
+.anchor-pair {
+  display: grid;
+  grid-template-columns: 23px 1fr 1fr;
+  align-items: center;
+  padding: 8px 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  border-top: 1px solid #273041;
+  color: var(--soft);
+}
+.anchor-pair strong {
+  color: var(--accent);
+  font-size: 13px;
+}
+.anchor-pair b {
+  display: block;
+  color: #d8e1ef;
+  font-size: 13px;
+  margin-top: 2px;
+}
 footer,
 .warning {
   grid-column: 1/-1;

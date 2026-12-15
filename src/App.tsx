@@ -42,7 +42,11 @@ import {
 } from 'lucide-react'
 import Chart, { type Cursor } from './Chart.tsx'
 import {
+  activeAnchors,
   aggregate,
+  anchorNames,
+  anchorRanges,
+  validLeg,
   autoScale,
   clamp,
   fullView,
@@ -95,7 +99,7 @@ const states = {
 }
 const markerNames = ['과거', '현재']
 type Menu = 'settings' | 'magnet' | 'clear' | 'mapping' | 'connection'
-type Setup = { mode: 'sync' | 'map'; points: Anchors }
+type Setup = { mode: 'sync' | 'map'; points: Anchors; count: number; fixed: number }
 const keyList = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
 
 export default function App() {
@@ -121,23 +125,25 @@ export default function App() {
   const dayOpen = recent && closest(feed.data, bucket(recent.t, DAY))
   const change = recent && dayOpen ? (recent.c / dayOpen.o - 1) * 100 : 0
   const active = drawings.find((d) => d.id === selected)
-  const placing = !!setup || tool !== 'pointer'
+  const configuring = !!setup
+  const placing = configuring || tool !== 'pointer'
   const handlePreview =
     active && !doc.locked && cursor?.side === active.side && cursor.handle !== undefined
       ? { ...active, points: active.points.with(cursor.handle, cursor.point) }
       : undefined
-  const count = setup?.mode === 'map' ? 2 : 1
-  const expected: Side = setup && setup.points[0].length === count ? 1 : 0
+  const expected: Side = setup && setup.points[0].length === setup.count ? 1 : 0
+  const range = mode === 'map' ? doc.anchorRange : undefined
+  const used = useMemo(() => activeAnchors(anchors, range), [anchors, range])
   const patch = (delta: Partial<Workspace>) => setDoc((prev) => ({ ...prev, ...delta }))
   const scales = pair(
     (s) => views[s].scale ?? autoScale(visibleBars(data[s], views[s], step), doc.volume),
   )
-  const mappings = pair((s) => transform(anchors, s, mode))
+  const mappings = useMemo(() => pair((s) => transform(used, s, mode)), [used, mode])
   const ghost = useMemo(() => {
-    const mapping = transform(anchors, 0, mode)
-    if (!doc.ghost || !mapping) return
-    return data[0].map((b) => ({ ...b, t: mapping.time(b.t), c: mapping.value(b.c) }))
-  }, [doc.ghost, anchors, mode, data])
+    const mapping = mappings[0]
+    if (!doc.ghost || !mapping || configuring) return
+    return data[0].map((b) => ({ ...b, t: mapping.time(b.t), c: mapping.value(b.c, b.t) }))
+  }, [doc.ghost, mappings, configuring, data])
   const notify = (value: string) => {
     clearTimeout(toastTimer.current)
     setMessage(value)
@@ -252,14 +258,22 @@ export default function App() {
       patch({ views: linked(side, next[side]) })
     }
   }
-  function startSetup(next: Setup['mode']) {
+  function startSetup(next: Setup['mode'], extend = false) {
     cancel()
     setExpanded(undefined)
-    setSetup({ mode: next, points: [[], []] })
+    const fixed = extend ? anchors[0].length : 0
+    setSetup({
+      mode: next,
+      points: extend ? anchors : [[], []],
+      count: next === 'sync' ? 1 : Math.max(2, fixed + 1),
+      fixed,
+    })
   }
-  function activate(next: Mode, points: Anchors = anchors) {
+  function activate(next: Mode, saved: Pick<Workspace, 'anchors' | 'anchorRange'> = doc) {
     cancel()
-    const map = transform(points, 0, next)
+    const { anchors: points, anchorRange } = saved
+    const pivots = next === 'map' ? activeAnchors(points, anchorRange) : points
+    const map = transform(pivots, 0, next)
     if (!map) {
       if (next !== 'free') {
         startSetup(next)
@@ -268,47 +282,64 @@ export default function App() {
       patch({ mode: next, ghost: false, views: pair((s) => ({ ...views[s], scale: undefined })) })
       return
     }
-    const [a, b] = points[0]
-    const span =
-      next === 'map' ? Math.max((b.t - a.t) * 2.2, step * 8) : Math.min(views[0].span, views[1].span)
-    const view: View = { center: a.t + (next === 'map' ? span * 0.31 : 0), span }
+    const past = pivots[0]
+    const a = past[0]
+    const span = next === 'map'
+      ? Math.max((past.at(-1)!.t - a.t) * (past.length > 2 ? 1.45 : 2.2), step * 8)
+      : Math.min(views[0].span, views[1].span)
+    const view: View = { center: a.t + (next === 'map' ? span * (past.length > 2 ? 0.4 : 0.31) : 0), span }
     if (next === 'map') {
       const bars = visibleBars(data[0], view, step)
       view.scale = autoScale(
-        [...bars, ...points[0].map((p) => ({ t: p.t, h: p.p, l: p.p, o: p.p, c: p.p, v: 0 }))],
+        [...bars, ...past.map((p) => ({ t: p.t, h: p.p, l: p.p, o: p.p, c: p.p, v: 0 }))],
         doc.volume,
       )
     }
     patch({
       mode: next,
       anchors: points,
+      anchorRange,
       views: [view, map.view(view)],
       ghost: doc.ghost && mode === next,
     })
   }
+  function updateSetup(next: Setup) {
+    const { points, count } = next
+    if (points[1].length === count) {
+      activate(next.mode, { anchors: points })
+      return
+    }
+    // Finishing an extra past point also hands off the crosshair to the current chart.
+    const pastComplete = points[0].length === count
+    if ((pastComplete && points[1].length === next.fixed) || (!pastComplete && expected === 1)) {
+      setCursor(undefined)
+      setExpanded(undefined)
+    }
+    setSetup(next)
+  }
   function place(side: Side, point: Point) {
     if (setup) {
-      if (side !== expected) {
+      const { points, fixed, count } = setup
+      // Past C or D can also be picked directly before starting the current cycle.
+      const extra = setup.mode === 'map' && side === 0 && expected === 1 &&
+        points[1].length === fixed && count < anchorNames.length
+      if (side !== expected && !extra) {
         notify(markerNames[expected] + ' 차트에서 먼저 찍어주세요.')
         return
       }
-      const points = pair((s) => setup.points[s].slice())
-      const first = points[side][0]
-      if (first && (point.t <= first.t || Math.abs(first.p - point.p) < 0.01)) {
-        notify('B는 A보다 오른쪽의 다른 가격에 찍어주세요.')
+      const index = points[side].length
+      const prev = points[side].at(-1)
+      const label = anchorNames[index]
+      if (prev && !validLeg(prev, point)) {
+        notify(label + '는 ' + anchorNames[index - 1] + '보다 오른쪽의 다른 가격에 찍어주세요.')
         return
       }
-      points[side].push(point)
-      if (points[1].length === count) {
-        if (!transform(points, 0, setup.mode)) {
-          notify('두 차트의 A → B 방향을 맞춰주세요.')
-          return
-        }
-        activate(setup.mode, points)
-      } else {
-        setSetup({ ...setup, points })
-        if (points[side].length === count) setCursor(undefined)
+      if (side === 1 && prev && (point.p > prev.p) !== (points[0][index].p > points[0][index - 1].p)) {
+        notify('두 차트의 ' + anchorNames[index - 1] + ' → ' + label + ' 방향을 맞춰주세요.')
+        return
       }
+      const added = pair((s) => s === side ? [...points[s], point] : points[s])
+      updateSetup({ ...setup, count: extra ? count + 1 : count, points: added })
       return
     }
     if (tool === 'pointer') return
@@ -370,7 +401,7 @@ export default function App() {
   }
   function panel(side: Side) {
     if (expanded !== undefined && side !== expanded) return null
-    const base = doc.percent ? (anchors[side][0]?.p ?? data[side][0]?.o) : undefined
+    const base = doc.percent ? (used[side][0]?.p ?? data[side][0]?.o) : undefined
     return (
       <Chart
         key={side}
@@ -384,6 +415,7 @@ export default function App() {
         lineMode={doc.lineMode}
         base={base}
         ghost={side === 1 ? ghost : undefined}
+        anchorOffset={setup ? 0 : range?.[0]}
         anchors={
           setup
             ? setup.points[side]
@@ -391,7 +423,7 @@ export default function App() {
               ? []
               : mode === 'sync'
                 ? anchors[side].slice(0, 1)
-                : anchors[side]
+                : used[side]
         }
         cursor={cursorAt(side)}
         drawings={drawings
@@ -432,7 +464,28 @@ export default function App() {
     setMenu(undefined)
   }
   const incomplete = feed.status === 'gap' || feed.status === 'offline'
-  const linkControls = (
+  const linkControls = setup?.mode === 'map' ? (
+    <nav className="linkbar" aria-label="프랙탈 기준점">
+      <strong className="anchor-title">프랙탈</strong>
+      <div className="group mode">
+        {[2, 3, 4].map((count) => (
+          <button
+            key={count}
+            aria-pressed={setup.count === count}
+            disabled={count <= setup.fixed ||
+              (count > setup.count && setup.points[1].length > setup.fixed)}
+            onClick={() => {
+              const points = pair((s) => setup.points[s].slice(0, count))
+              updateSetup({ ...setup, count, points })
+            }}
+          >
+            {anchorNames[count - 1]}까지
+          </button>
+        ))}
+      </div>
+      <button aria-label="기준점 설정 취소" onClick={cancel}><X /></button>
+    </nav>
+  ) : (
     <nav className="linkbar" aria-label="차트 연결">
       <div className="group mode">
         {keyList(modes).map((m) => {
@@ -612,16 +665,16 @@ export default function App() {
               {handlePreview
                 ? '끝점 조정'
                 : setup
-                  ? markerNames[expected] + ' · ' + (setup.points[expected].length ? 'B' : 'A') + '점'
+                  ? markerNames[expected] + ' · ' + anchorNames[setup.points[expected].length] + '점'
                   : tools[tool][1] + ' · ' + 'ABC'[draft?.points.length ?? 0] + '점'}
             </span>
-            {setup && setup.points.flat().length > 0 && (
+            {setup && setup.points[0].length > setup.fixed && (
               <button
                 aria-label="이전 점"
                 onClick={() => {
                   const points = pair((s) => setup.points[s].slice())
-                  points[points[1].length ? 1 : 0].pop()
-                  setSetup({ ...setup, points })
+                  points[points[1].length > setup.fixed ? 1 : 0].pop()
+                  updateSetup({ ...setup, points })
                   setCursor(undefined)
                 }}
               >
@@ -804,15 +857,45 @@ export default function App() {
                 <button className="option" onClick={() => startSetup('map')}>
                   <ScanLine />
                   <span>
-                    프랙탈<small>과거 A·B → 현재 A·B 순서로 같은 방향의 파동 선택</small>
+                    프랙탈 새로 설정<small>과거부터 B·C·D 중 원하는 점까지 찍고 현재도 같은 순서로 찍어요.</small>
                   </span>
                   <ChevronRight />
                 </button>
+                {anchors[0].length >= 2 && anchors[0].length < anchorNames.length && (
+                  <button className="option" onClick={() => startSetup('map', true)}>
+                    <Anchor />
+                    <span>
+                      {anchorNames[anchors[0].length]}점 이어 찍기
+                      <small>저장한 {anchorNames.slice(0, anchors[0].length)} 기준점을 유지해요.</small>
+                    </span>
+                    <ChevronRight />
+                  </button>
+                )}
+                {anchors[0].length > 2 && (
+                  <div className="anchor-ranges" role="group" aria-label="비교 구간">
+                    <strong>비교 구간</strong>
+                    {anchorRanges(anchors[0].length).map(([from, to]) => (
+                      <button
+                        key={from + '-' + to}
+                        aria-pressed={mode === 'map' && from === (range?.[0] ?? 0) &&
+                          to === (range?.[1] ?? anchors[0].length - 1)}
+                        onClick={() => activate('map', { anchors, anchorRange: [from, to] })}
+                      >
+                        {anchorNames.slice(from, to + 1)}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {anchors[0].map((_, i) => (
-                  <p key={i}>
-                    {i ? 'B' : 'A'} ·{' '}
-                    {anchors.map((a) => date(a[i].t) + ' / ' + price(a[i].p)).join(' ↔ ')}
-                  </p>
+                  <div className="anchor-pair" key={i}>
+                    <strong>{anchorNames[i]}</strong>
+                    {anchors.map((a, side) => (
+                      <span key={side}>
+                        {markerNames[side]} {date(a[i].t)}
+                        <b>{price(a[i].p)}</b>
+                      </span>
+                    ))}
+                  </div>
                 ))}
                 {anchors[0].length > 0 && (
                   <button
@@ -822,6 +905,7 @@ export default function App() {
                       patch({
                         mode: 'free',
                         anchors: [[], []],
+                        anchorRange: undefined,
                         ghost: false,
                         views: pair((s) => ({ ...views[s], scale: undefined })),
                       })
@@ -837,7 +921,7 @@ export default function App() {
                 <button className="option" onClick={() => patch({ percent: !doc.percent })}>
                   <Percent />
                   <span>
-                    수익률 축<small>기준점 A 또는 사이클 첫 시가 대비</small>
+                    수익률 축<small>선택 구간의 첫 기준점 또는 사이클 첫 시가 대비</small>
                   </span>
                   {doc.percent && <Check />}
                 </button>

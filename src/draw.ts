@@ -1,4 +1,5 @@
 import {
+  anchorNames,
   clamp,
   date,
   price,
@@ -267,6 +268,7 @@ export type PaintOptions = {
   drawings: Drawing[]
   selected?: string
   anchors: Point[]
+  anchorOffset?: number
   cursor?: Point
   snapped: boolean
   volume: boolean
@@ -394,7 +396,7 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
     dot(ctx, pos, accent, 5)
     chip(
       ctx,
-      i === 0 ? 'A' : 'B',
+      anchorNames[i + (options.anchorOffset ?? 0)],
       pos.x,
       clamp(pos.y - 19, 12, h - 12),
       accent + drawingAlpha.selected,

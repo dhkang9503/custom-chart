@@ -44,6 +44,7 @@ type Props = {
   ghost?: Candle[]
   expanded: boolean
   anchors: Point[]
+  anchorOffset?: number
   cursor?: Cursor
   drawings: Drawing[]
   draft?: Drawing
@@ -125,6 +126,7 @@ export default function Chart(props: Props) {
       bars,
       marker,
       anchors,
+      anchorOffset: props.anchorOffset,
       drawings: active,
       selected: draft?.id ?? selected,
       volume: props.volume,

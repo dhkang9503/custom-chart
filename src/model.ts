@@ -44,6 +44,8 @@ export type Drawing = {
 export type Scale = { mid: number; range: number }
 export type View = { center: number; span: number; scale?: Scale }
 export type Anchors = Pair<Point[]>
+export const anchorNames = 'ABCD'
+export type AnchorRange = [first: number, last: number] // inclusive indices into the saved pairs
 export const pointCount = { fib: 2, line: 2, horizontal: 1, box: 2, channel: 3, measure: 2 }
 export const opposite = (side: Side): Side => (side === 0 ? 1 : 0)
 export const pair = <T>(fn: (s: Side) => T): Pair<T> => [fn(0), fn(1)]
@@ -123,30 +125,99 @@ export function autoScale(bars: Candle[], volume: boolean): Scale {
   const diff = Math.max(1, high - low)
   return { mid: (low + high) / 2 - diff * (volume ? 0.082 : 0), range: diff * (volume ? 1.46 : 1.29) }
 }
+export function anchorRanges(count: number): AnchorRange[] {
+  const result: AnchorRange[] = []
+  for (let size = count; size >= 2; size--)
+    for (let first = 0; first + size <= count; first++)
+      result.push([first, first + size - 1])
+  return result
+}
+
+export function activeAnchors(anchors: Anchors, range?: AnchorRange): Anchors {
+  return range ? pair((s) => anchors[s].slice(range[0], range[1] + 1)) : anchors
+}
+
+export function validLeg(a: Point, b: Point) {
+  return b.t > a.t && Math.abs(b.p - a.p) >= 0.01
+}
+
 export function transform(anchors: Anchors, side: Side, mode: Mode) {
-  const [a, b] = anchors[side],
-    [c, d] = anchors[opposite(side)]
-  if (!a || !c || mode === 'free') return null
-  if (mode === 'map' && (!b || !d || a.t >= b.t || c.t >= d.t || (b.p - a.p) * (d.p - c.p) <= 0))
+  const src = anchors[side], dst = anchors[opposite(side)]
+  if (mode === 'free' || !src.length || !dst.length) return null
+  if (mode === 'map' && (src.length < 2 || src.length > anchorNames.length || src.length !== dst.length))
     return null
-  const timeRatio = mode === 'map' ? (d.t - c.t) / (b.t - a.t) : 1
-  const priceRatio = mode === 'map' ? (d.p - c.p) / (b.p - a.p) : c.p / a.p
-  const time = (t: number) => c.t + (t - a.t) * timeRatio
-  const value = (p: number) => c.p + (p - a.p) * priceRatio
-  return {
-    time,
-    value,
-    timeRatio,
-    priceRatio,
-    point: ({ t, p }: Point): Point => ({ t: time(t), p: value(p) }),
-    view: (view: View): View => ({
-      center: time(view.center),
-      span: view.span * timeRatio,
-      scale:
-        mode === 'map' && view.scale
-          ? { mid: value(view.scale.mid), range: view.scale.range * priceRatio }
+
+  // Use the same leg for time and price, including copies and points beyond the last pivot.
+  const legs: {
+    timeRatio: number
+    priceRatio: number
+    time: (t: number) => number
+    value: (p: number) => number
+  }[] = []
+  for (let i = 0; i < (mode === 'map' ? src.length - 1 : 1); i++) {
+    const a = src[i], b = src[i + 1], c = dst[i], d = dst[i + 1]
+    if (mode === 'map' && (!validLeg(a, b) || !validLeg(c, d) || (b.p > a.p) !== (d.p > c.p)))
+      return null
+    const timeRatio = mode === 'map' ? (d.t - c.t) / (b.t - a.t) : 1
+    const priceRatio = mode === 'map' ? (d.p - c.p) / (b.p - a.p) : c.p / a.p
+    legs.push({
+      timeRatio,
+      priceRatio,
+      time: (t: number) => c.t + (t - a.t) * timeRatio,
+      value: (p: number) => c.p + (p - a.p) * priceRatio,
+    })
+  }
+  function leg(t: number) {
+    let i = 0
+    while (i + 1 < legs.length && t >= src[i + 1].t) i++
+    return i
+  }
+  function point({ t, p }: Point): Point {
+    const part = legs[leg(t)]
+    return { t: part.time(t), p: part.value(p) }
+  }
+
+  // Native candle axes stay linear. Across pivots, fit the visible swing envelope
+  // instead of making the price scale jump when the centre crosses a pivot.
+  function envelope(points: Point[], left: number, right: number) {
+    const values = points.map((pt, i) => {
+      const t = clamp(src[i].t, left, right)
+      if (t === src[i].t) return pt.p
+      const k = leg(t)
+      const fraction = clamp((t - src[k].t) / (src[k + 1].t - src[k].t), 0, 1)
+      return points[k].p + fraction * (points[k + 1].p - points[k].p)
+    })
+    const low = Math.min(...values)
+    return { low, range: Math.max(...values) - low }
+  }
+  function view({ center, span, scale }: View): View {
+    const left = center - span / 2, right = center + span / 2
+    const first = legs[leg(left)], last = legs[leg(right)]
+    if (first === last) {
+      return {
+        center: first.time(center),
+        span: span * first.timeRatio,
+        scale: mode === 'map' && scale
+          ? { mid: first.value(scale.mid), range: scale.range * first.priceRatio }
           : undefined,
-    }),
+      }
+    }
+    const start = first.time(left), end = last.time(right)
+    const mapped: View = { center: (start + end) / 2, span: end - start }
+    if (scale) {
+      const a = envelope(src, left, right), b = envelope(dst, left, right)
+      const ratio = a.range && b.range ? b.range / a.range : first.priceRatio
+      mapped.scale = { mid: b.low + (scale.mid - a.low) * ratio, range: scale.range * ratio }
+    }
+    return mapped
+  }
+  return {
+    timeRatio: legs[0].timeRatio,
+    priceRatio: legs[0].priceRatio,
+    time: (t: number) => legs[leg(t)].time(t),
+    value: (p: number, t: number) => legs[leg(t)].value(p),
+    point,
+    view,
   }
 }
 export function coordinates(w: number, h: number, view: View, scale: Scale, step = HOUR) {

@@ -1,6 +1,9 @@
 import { useEffect, useState, useRef } from 'react'
 import {
+  anchorNames,
+  anchorRanges,
   fullView,
+  transform,
   pair,
   periods,
   pointCount,
@@ -10,6 +13,7 @@ import {
   type Period,
   type Mode,
   type Anchors,
+  type AnchorRange,
   type Magnet,
 } from './model.ts'
 
@@ -18,6 +22,7 @@ export type Workspace = {
   views: Pair<View>
   mode: Mode
   anchors: Anchors
+  anchorRange?: AnchorRange
   drawings: Drawing[]
   magnet: Magnet
   volume: boolean
@@ -75,9 +80,17 @@ export function validate(value: unknown): value is Workspace {
     doc.anchors.every(
       (a) =>
         Array.isArray(a) &&
-        a.length <= 2 &&
+        a.length <= anchorNames.length &&
         a.every((p) => p && Number.isFinite(p.p) && Number.isFinite(p.t)),
-    )
+    ) &&
+    doc.anchors[0].length === doc.anchors[1].length &&
+    (doc.anchorRange === undefined ||
+      (Array.isArray(doc.anchorRange) &&
+        doc.anchorRange.length === 2 &&
+        anchorRanges(doc.anchors[0].length).some(
+          ([a, b]) => a === doc.anchorRange![0] && b === doc.anchorRange![1],
+        ))) &&
+    (doc.mode !== 'map' || !!transform(doc.anchors, 0, 'map'))
   )
 }
 function load() {
