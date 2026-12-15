@@ -103,3 +103,40 @@ test('Fibonacci levels stop at both anchors, including saved rays and reversed c
     assert.equal(hit([fib], co, { x: 190, y: 100 }), undefined)
   }
 })
+
+test('Fibonacci right extension applies only to the chosen drawing and all seven levels', () => {
+  const points = [
+    { t: START, p: 50 },
+    { t: START + 40 * HOUR, p: 150 },
+  ]
+  const other = { tool: 'fib', id: 'other', points }
+  for (const reversed of [false, true]) {
+    for (const flip of [false, true]) {
+      const fib = {
+        ...other,
+        id: 'extended',
+        points: reversed ? points.slice().reverse() : points,
+        projected: reversed,
+        flip,
+        extendRight: true,
+      }
+      for (const ratio of ratios) {
+        const y = co.y(50 + ratio * 100)
+        assert.equal(hit([fib, other], co, { x: co.w - 1, y }).d, fib)
+        assert.equal(hit([fib], co, { x: 80, y }), undefined)
+        assert.equal(hit([{ ...fib, extendRight: false }], co, { x: 190, y }), undefined)
+      }
+      assert.equal(hit([fib], co, { x: 190, y: 15 }), undefined)
+    }
+  }
+})
+
+test('Extended Fibonacci levels remain selectable after panning past both endpoints', () => {
+  const fib = {
+    tool: 'fib',
+    extendRight: true,
+    points: [{ t: START - 200 * HOUR, p: 50 }, { t: START - 150 * HOUR, p: 150 }],
+  }
+  assert.equal(hit([fib], co, { x: 10, y: 100 }).index, -1)
+  assert.equal(hit([{ ...fib, extendRight: false }], co, { x: 10, y: 100 }), undefined)
+})

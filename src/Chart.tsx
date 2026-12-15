@@ -6,6 +6,7 @@ import {
   coordinates,
   date,
   fullView,
+  localView,
   price,
   snap,
   bucket,
@@ -18,6 +19,7 @@ import {
   type Magnet,
   type Point,
   type Side,
+  type TimeAxis,
   type View,
   type XY,
   type Scale,
@@ -37,6 +39,7 @@ type Props = {
   data: Candle[]
   step: number
   view: View
+  axis?: TimeAxis
   scale: Scale
   volume: boolean
   lineMode: boolean
@@ -92,7 +95,13 @@ export default function Chart(props: Props) {
   const longPress = useRef(0)
   const lastTap = useRef<{ time: number; pos: XY }>({ time: 0, pos: { x: 0, y: 0 } })
   const { w, h } = size
-  const co = coordinates(w, h, view, scale, step)
+  const co = coordinates(w, h, view, scale, step, props.axis)
+  // Pan and zoom in shared screen time so the finger stays on the same candle
+  // even when a gesture crosses a boundary with a different time ratio.
+  const timeView = props.axis ? { ...props.axis.view, scale: view.scale } : view
+  function setTimeView(next: View) {
+    props.onView(props.axis ? localView(next, props.axis.fromAxis) : next)
+  }
   const bars = visibleBars(data, view, step)
   const marker = side === 0 ? '#8ba9ff' : '#36cead'
   const start = side === 0 ? START : SPLIT,
@@ -138,9 +147,10 @@ export default function Chart(props: Props) {
     })
   })
   function zoom(from: View, factor: number, oldX: number, newX: number) {
-    const span = clamp(from.span * factor, step * 6, Math.max(fullView(side, step).span * 2, from.span))
+    const limit = fullView(props.axis ? 1 : side, step).span * 2
+    const span = clamp(from.span * factor, step * 6, Math.max(limit, from.span))
     const center = from.center + (oldX / w - 0.5) * from.span - (newX / w - 0.5) * span
-    props.onView({ center, span, scale: from.scale })
+    setTimeView({ center, span, scale: from.scale })
   }
   function scalePrice(from: View, initial: Scale, factor: number) {
     props.onView({
@@ -155,7 +165,7 @@ export default function Chart(props: Props) {
     const factor = Math.exp(clamp(event.deltaY * 0.0018, -0.45, 0.45))
     props.onCursor()
     if (x >= w) scalePrice(view, scale, factor)
-    else zoom(view, factor, x, x)
+    else zoom(timeView, factor, x, x)
   }
   useLayoutEffect(() => {
     const el = canvas.current!
@@ -178,7 +188,7 @@ export default function Chart(props: Props) {
     const touch = event.pointerType !== 'mouse'
     event.currentTarget.setPointerCapture(event.pointerId)
     pointers.current.set(event.pointerId, pos)
-    const common = { origin: pos, view, scale, start: performance.now() }
+    const common = { origin: pos, view: timeView, scale, start: performance.now() }
     if (pointers.current.size > 1) {
       clearTimeout(longPress.current)
       const [a, b] = pointers.current.values()
@@ -194,7 +204,7 @@ export default function Chart(props: Props) {
       return
     }
     if (pos.x >= w) {
-      gesture.current = { ...common, mode: 'scale' }
+      gesture.current = { ...common, view, mode: 'scale' }
       return
     }
     const current = cursor?.touch && touch ? co.xy(cursor.point) : undefined
@@ -279,7 +289,7 @@ export default function Chart(props: Props) {
       const manual = g.view.scale
         ? { ...g.scale, mid: g.scale.mid + ((pos.y - g.origin.y) * g.scale.range) / h }
         : undefined
-      props.onView({ ...g.view, center, scale: manual })
+      setTimeView({ ...g.view, center, scale: manual })
     }
   }
   function up(event: ReactPointer<HTMLCanvasElement>, cancel = false) {

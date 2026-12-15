@@ -503,6 +503,9 @@ footer .magnet svg:last-child {
 .context button svg {
   width: 16px;
 }
+.fib-actions button[aria-pressed='true'] {
+  color: var(--accent);
+}
 .tip .confirm-point {
   background: var(--accent);
   color: #19140e;
@@ -824,6 +827,14 @@ h2 {
   }
   .columns .range {
     display: none;
+  }
+}
+@media (max-width: 480px) {
+  .fib-actions button {
+    flex: 1;
+    flex-direction: column;
+    padding: 0 2px;
+    font-size: 10.5px;
   }
 }
 @media (max-width: 380px) {

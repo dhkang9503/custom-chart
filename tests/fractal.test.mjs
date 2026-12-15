@@ -1,6 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { activeAnchors, anchorNames, anchorRanges, transform } from '../src/model.ts'
+import {
+  activeAnchors, anchorNames, anchorRanges, coordinates, DAY, displayAnchors,
+  HOUR, localView, START, transform,
+} from '../src/model.ts'
 import { validate } from '../src/workspace.ts'
 
 const points = [
@@ -76,4 +79,50 @@ test('Saved two-point workspaces still load and invalid ranges or pivots are rej
     assert.equal(transform(bad, 0, 'map'), null)
     assert.equal(validate({ ...doc, anchors: bad }), false)
   }
+})
+
+test('The same screen column represents matching times across unequal legs at every zoom', () => {
+  const scale = { mid: 160, range: 100 }
+  for (const range of anchorRanges(4)) {
+    const selected = activeAnchors(points, range)
+    const forward = transform(selected, 0, 'map'), reverse = transform(selected, 1, 'map')
+    for (const view of [{ center: 1110, span: 1900 }, { center: 990, span: 120 }, { center: 1150, span: 20 }]) {
+      const axis = { view, toAxis: forward.time, fromAxis: reverse.time }
+      const past = localView(view, reverse.time)
+      const top = coordinates(1952, 450, past, scale, 1, axis)
+      const bottom = coordinates(1952, 450, view, scale, 1)
+      selected[0].forEach((p, i) => {
+        assert.equal(top.xy(p).x, bottom.xy(selected[1][i]).x)
+      })
+      for (const x of [0, 120, 570, 1280, 1952]) {
+        assert.ok(Math.abs(top.x(top.t(x)) - x) < 1e-8)
+        assert.ok(Math.abs(forward.time(top.t(x)) - bottom.t(x)) < 1e-8)
+      }
+      assert.ok(Math.abs(top.t(0) - (past.center - past.span / 2)) < 1e-8)
+      assert.ok(Math.abs(top.t(1952) - (past.center + past.span / 2)) < 1e-8)
+    }
+  }
+})
+
+test('Snapped wick guides align with their displayed candles across interval changes', () => {
+  const anchors = [
+    [1, 22, 47].map((d, i) => ({ t: START + d * DAY + 3 * HOUR, p: [20, 40, 30][i], snapped: true })),
+    [4, 33, 51].map((d, i) => ({ t: START + d * DAY + 9 * HOUR, p: [50, 90, 60][i], snapped: true })),
+  ]
+  const snapshot = structuredClone(anchors)
+  for (const step of [HOUR, 4 * HOUR, DAY, 7 * DAY]) {
+    const display = displayAnchors(anchors, step)
+    const map = transform(display, 0, 'map')
+    const view = { center: START + 27 * DAY, span: 84 * DAY }
+    const axis = { view, toAxis: map.time, fromAxis: transform(display, 1, 'map').time }
+    const scale = { mid: 50, range: 100 }
+    const upper = coordinates(330, 240, localView(view, axis.fromAxis), scale, step, axis)
+    const lower = coordinates(330, 240, view, scale, step)
+    anchors[0].forEach((p, i) => assert.equal(upper.xy(p).x, lower.xy(anchors[1][i]).x))
+  }
+  assert.deepEqual(anchors, snapshot)
+  const close = [anchors[0].with(1, { ...anchors[0][1], t: START + 2 * DAY }), anchors[1]]
+  const fallback = displayAnchors(close, 7 * DAY)
+  assert.equal(fallback[0][1].t, close[0][1].t)
+  assert.ok(transform(fallback, 0, 'map'))
 })

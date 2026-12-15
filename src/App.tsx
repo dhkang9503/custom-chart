@@ -46,6 +46,9 @@ import {
   aggregate,
   anchorNames,
   anchorRanges,
+  displayAnchors,
+  displayPoint,
+  localView,
   validLeg,
   autoScale,
   clamp,
@@ -104,7 +107,7 @@ const keyList = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
 
 export default function App() {
   const { doc, setDoc, status, conflict, choose } = useWorkspace()
-  const { period, views, mode, drawings, anchors, magnet } = doc
+  const { period, mode, drawings, anchors, magnet } = doc
   const [reload, setReload] = useState(0)
   const feed = useMarket(reload)
   const [cursor, setCursor] = useState<Cursor>()
@@ -134,11 +137,22 @@ export default function App() {
   const expected: Side = setup && setup.points[0].length === setup.count ? 1 : 0
   const range = mode === 'map' ? doc.anchorRange : undefined
   const used = useMemo(() => activeAnchors(anchors, range), [anchors, range])
+  const pivots = useMemo(
+    () => mode === 'map' ? displayAnchors(used, step) : used,
+    [used, step, mode],
+  )
+  const mappings = useMemo(() => pair((s) => transform(pivots, s, mode)), [pivots, mode])
+  const pastAxis = mode === 'map' && !configuring && mappings[0] && mappings[1]
+    ? { view: doc.views[1], toAxis: mappings[0].time, fromAxis: mappings[1].time }
+    : undefined
+  // Rebuild the visible past interval even for workspaces saved with linear axes.
+  const views: Pair<View> = pastAxis
+    ? [{ ...localView(pastAxis.view, pastAxis.fromAxis), scale: doc.views[0].scale }, doc.views[1]]
+    : doc.views
   const patch = (delta: Partial<Workspace>) => setDoc((prev) => ({ ...prev, ...delta }))
   const scales = pair(
     (s) => views[s].scale ?? autoScale(visibleBars(data[s], views[s], step), doc.volume),
   )
-  const mappings = useMemo(() => pair((s) => transform(used, s, mode)), [used, mode])
   const ghost = useMemo(() => {
     const mapping = mappings[0]
     if (!doc.ghost || !mapping || configuring) return
@@ -211,7 +225,9 @@ export default function App() {
     }
   }
   function linked(side: Side, next: View, tf = step): Pair<View> {
-    const map = mappings[side]
+    const map = mode === 'map' && tf !== step
+      ? transform(displayAnchors(used, tf), side, mode)
+      : mappings[side]
     const updated: Pair<View> = [...views]
     updated[side] = next
     if (map && !setup) {
@@ -272,8 +288,8 @@ export default function App() {
   function activate(next: Mode, saved: Pick<Workspace, 'anchors' | 'anchorRange'> = doc) {
     cancel()
     const { anchors: points, anchorRange } = saved
-    const pivots = next === 'map' ? activeAnchors(points, anchorRange) : points
-    const map = transform(pivots, 0, next)
+    const chosen = next === 'map' ? displayAnchors(activeAnchors(points, anchorRange), step) : points
+    const map = transform(chosen, 0, next)
     if (!map) {
       if (next !== 'free') {
         startSetup(next)
@@ -282,7 +298,7 @@ export default function App() {
       patch({ mode: next, ghost: false, views: pair((s) => ({ ...views[s], scale: undefined })) })
       return
     }
-    const past = pivots[0]
+    const past = chosen[0]
     const a = past[0]
     const span = next === 'map'
       ? Math.max((past.at(-1)!.t - a.t) * (past.length > 2 ? 1.45 : 2.2), step * 8)
@@ -373,7 +389,8 @@ export default function App() {
     place(cursor.side, cursor.point)
   }
   function copy(d: Drawing) {
-    const map = mappings[d.side]
+    // Persist the exact timestamps even if the chart is displaying weekly candles.
+    const map = transform(used, d.side, mode)
     if (!map) return
     const target = opposite(d.side)
     const next = {
@@ -394,7 +411,7 @@ export default function App() {
     if (!map || setup) return
     return {
       side,
-      point: map.point(cursor.point),
+      point: map.point(mode === 'map' ? displayPoint(cursor.point, step) : cursor.point),
       snapped: false,
       touch: cursor.touch && !placing && !handlePreview,
     }
@@ -409,6 +426,7 @@ export default function App() {
         data={data[side]}
         step={step}
         view={views[side]}
+        axis={side === 0 ? pastAxis : undefined}
         scale={scales[side]}
         expanded={expanded === side}
         volume={doc.volume}
@@ -423,7 +441,7 @@ export default function App() {
               ? []
               : mode === 'sync'
                 ? anchors[side].slice(0, 1)
-                : used[side]
+                : pivots[side]
         }
         cursor={cursorAt(side)}
         drawings={drawings
@@ -692,13 +710,24 @@ export default function App() {
             </button>
           </div>
         ) : active && !doc.locked ? (
-          <div className="context">
+          <div className={active.tool === 'fib' ? 'context fib-actions' : 'context'}>
             <strong>{tools[active.tool][1]}</strong>
             {active.tool === 'fib' && (
-              <button onClick={() => edit({ ...active, flip: !active.flip })} aria-label="피보나치 반전">
-                <FlipVertical2 />
-                반전
-              </button>
+              <>
+                <button onClick={() => edit({ ...active, flip: !active.flip })} aria-label="피보나치 반전">
+                  <FlipVertical2 />
+                  반전
+                </button>
+                <button
+                  aria-label="피보나치 오른쪽 연장"
+                  title="오른쪽 연장"
+                  aria-pressed={!!active.extendRight}
+                  onClick={() => edit({ ...active, extendRight: !active.extendRight })}
+                >
+                  <MoveRight />
+                  연장
+                </button>
+              </>
             )}
             {active.tool === 'line' && (
               <button onClick={() => edit({ ...active, ray: !active.ray })} aria-pressed={!!active.ray}>

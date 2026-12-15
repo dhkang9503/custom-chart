@@ -96,14 +96,18 @@ function segments(d: Drawing, co: Coords): Segment[] {
         [bot, a],
       ]
     }
-    case 'fib':
+    case 'fib': {
+      const left = Math.min(a.x, b.x)
+      const end = Math.max(a.x, b.x)
+      const right = d.extendRight ? Math.max(end, co.w) : end
       return ratios.map((r) => {
         const y = d.flip ? a.y + r * (b.y - a.y) : b.y + r * (a.y - b.y)
         return [
-          { x: Math.min(a.x, b.x), y },
-          { x: Math.max(a.x, b.x), y },
+          { x: left, y },
+          { x: right, y },
         ]
       })
+    }
     case 'line': {
       if (!d.ray || b.x === a.x) return [[a, b]]
       const x = b.x > a.x ? co.w : 0
@@ -170,8 +174,9 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
     line(ctx, a, b, '#a7b4c6' + alpha, 1, [4, 5])
     const [p, q] = d.flip ? [d.points[1], d.points[0]] : d.points
     const spacing = Math.abs(a.y - b.y)
-    const lx = Math.max(0, Math.min(a.x, b.x)) + 4
-    const available = Math.min(co.w, Math.max(a.x, b.x)) - lx - 4
+    const [start, end] = segs[0]
+    const lx = Math.max(0, start.x) + 4
+    const available = Math.min(co.w, end.x) - lx - 4
     ctx.font = '10.5px ' + typeface
     for (const [i, [from, to]] of segs.entries()) {
       const tint = d.projected ? color : fibColors[i]
@@ -233,9 +238,11 @@ function timeGrid(ctx: Ctx, co: Coords) {
   const start = new Date(min)
   let month = Math.floor(start.getUTCMonth() / months) * months
   let t = byMonths ? Date.UTC(start.getUTCFullYear(), month) : Math.ceil(min / interval) * interval
+  let lastX = -Infinity
   for (; t < max; t = byMonths ? Date.UTC(start.getUTCFullYear(), (month += months)) : t + interval) {
     const x = Math.round(co.x(t)) + 0.5
-    if (x < 22 || x > w - 20) continue
+    if (x < 22 || x > w - 20 || x - lastX < 56) continue
+    lastX = x
     const stamp = new Date(t).toISOString()
     const label = byMonths
       ? stamp.slice(0, 7).replace('-', '.')
@@ -312,8 +319,6 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
   ctx.beginPath()
   ctx.rect(0, 0, w, h)
   ctx.clip()
-  const spacing = (w * step) / co.view.span
-  const width = clamp(spacing * 0.7, 1, 34)
   let maxVol = 1,
     high = bars[0],
     low = bars[0]
@@ -324,6 +329,7 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
   }
   for (const b of bars) {
     const x = co.x(b.t)
+    const width = clamp((co.x(b.t + step) - x) * 0.7, 1, 34)
     const color = b.c >= b.o ? up : down
     if (volume) {
       ctx.fillStyle = color + '49'

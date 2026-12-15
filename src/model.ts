@@ -39,6 +39,7 @@ export type Drawing = {
   points: Point[]
   projected?: boolean
   ray?: boolean
+  extendRight?: boolean // Fibonacci only. Older drawings may already have a dormant ray flag.
   flip?: boolean
 }
 export type Scale = { mid: number; range: number }
@@ -137,6 +138,19 @@ export function activeAnchors(anchors: Anchors, range?: AnchorRange): Anchors {
   return range ? pair((s) => anchors[s].slice(range[0], range[1] + 1)) : anchors
 }
 
+export function displayPoint(point: Point, step: number): Point {
+  return point.snapped ? { t: bucket(point.t, step), p: point.p } : point
+}
+
+// Magnet points keep the wick's original hour in storage. Match their displayed
+// candles at this interval unless two pivots would collapse into one candle.
+export function displayAnchors(anchors: Anchors, step: number): Anchors {
+  const shown = pair((s) => anchors[s].map((p) => displayPoint(p, step)))
+  if (shown.some((points) => points.some((p, i) => i > 0 && p.t <= points[i - 1].t)))
+    return pair((s) => anchors[s].map(({ t, p }) => ({ t, p })))
+  return shown
+}
+
 export function validLeg(a: Point, b: Point) {
   return b.t > a.t && Math.abs(b.p - a.p) >= 0.01
 }
@@ -177,7 +191,7 @@ export function transform(anchors: Anchors, side: Side, mode: Mode) {
     return { t: part.time(t), p: part.value(p) }
   }
 
-  // Native candle axes stay linear. Across pivots, fit the visible swing envelope
+  // Across pivots, fit the visible swing envelope
   // instead of making the price scale jump when the centre crosses a pivot.
   function envelope(points: Point[], left: number, right: number) {
     const values = points.map((pt, i) => {
@@ -220,10 +234,27 @@ export function transform(anchors: Anchors, side: Side, mode: Mode) {
     view,
   }
 }
-export function coordinates(w: number, h: number, view: View, scale: Scale, step = HOUR) {
-  const x = (t: number) => w * (0.5 + (t - view.center) / view.span)
+// In fractal mode the past chart shares the current chart's horizontal axis.
+// Timestamps in the stored views, candles and drawings always stay in local time.
+export type TimeAxis = {
+  view: View
+  toAxis: (t: number) => number
+  fromAxis: (t: number) => number
+}
+export function localView(view: View, fromAxis: (t: number) => number): View {
+  const left = fromAxis(view.center - view.span / 2)
+  const right = fromAxis(view.center + view.span / 2)
+  return { ...view, center: (left + right) / 2, span: right - left }
+}
+
+export function coordinates(w: number, h: number, view: View, scale: Scale, step = HOUR, axis?: TimeAxis) {
+  const window = axis?.view ?? view
+  const x = (t: number) => w * (0.5 + ((axis ? axis.toAxis(t) : t) - window.center) / window.span)
   const y = (p: number) => h * (0.5 - (p - scale.mid) / scale.range)
-  const t = (pixel: number) => view.center + (pixel / w - 0.5) * view.span
+  const t = (pixel: number) => {
+    const time = window.center + (pixel / w - 0.5) * window.span
+    return axis ? axis.fromAxis(time) : time
+  }
   const p = (pixel: number) => scale.mid - (pixel / h - 0.5) * scale.range
   return {
     x,
