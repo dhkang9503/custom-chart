@@ -70,6 +70,17 @@ test('Weak snap is limited to 10 CSS pixels and strong snap always uses a candle
   assert.equal(snap({ x: 100, y: 69 }, co, [first], 'strong').point.p, 120)
   assert.equal(snap({ x: 100, y: 79 }, co, [first], 'off').point.p, 121)
 })
+
+test('Weak magnet can reach the nearest wick across adjacent candles and retain the free cursor', () => {
+  const neighbour = { ...first, t: START + 4 * HOUR, h: 148, highAt: START + 5 * HOUR }
+  const bars = [first, neighbour]
+  const pos = { x: 100, y: 53 }
+  const weak = snap(pos, co, bars, 'weak')
+  assert.deepEqual(weak.point, { t: neighbour.highAt, p: 148, snapped: true })
+  assert.deepEqual(weak.raw, snap(pos, co, bars, 'off').point)
+  assert.equal(snap(pos, co, bars, 'strong').point.p, first.h)
+  assert.equal(snap({ x: 96, y: 59 }, co, bars, 'weak').snapped, false)
+})
 test('Fibonacci levels stop at both anchors, including saved rays and reversed copies', () => {
   assert.deepEqual(ratios, [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1])
   const d = {

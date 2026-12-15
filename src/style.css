@@ -91,7 +91,7 @@ main {
   margin: auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
   overflow: hidden;
   background: #0e131d;
 }
@@ -404,7 +404,6 @@ canvas.drawing {
   color: #ffb85d;
 }
 footer,
-.context,
 .warning {
   grid-column: 1/-1;
 }
@@ -438,11 +437,8 @@ footer .magnet svg:last-child {
 .context {
   justify-content: center;
   gap: 5px;
-  background: #1b2532;
-  border-top: 1px solid #303e51;
   font-size: 12px;
-  min-height: 40px;
-  padding: 2px 6px;
+  white-space: nowrap;
 }
 .context strong,
 .tip span {
@@ -451,6 +447,8 @@ footer .magnet svg:last-child {
   padding-inline: 6px;
 }
 .context button {
+  flex: none;
+  flex-direction: row;
   font-size: 12px;
   color: #d9e2ef;
 }
@@ -560,7 +558,7 @@ h2 {
 @media (max-width: 950px) {
   main {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto minmax(0, 1fr) auto auto auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
   }
   header {
     height: 54px;
@@ -585,8 +583,11 @@ h2 {
   .brand small {
     display: none;
   }
+  .context,
   .toolList {
     flex: 1;
+  }
+  .toolList {
     justify-content: space-between;
   }
   footer {
@@ -723,6 +724,7 @@ h2 {
     flex: 1;
     padding: 0 2px;
   }
+  .context,
   .toolList {
     gap: 0;
     flex: 7;
@@ -749,13 +751,18 @@ h2 {
     line-height: 13px;
   }
   .context {
-    gap: 0;
     justify-content: space-evenly;
   }
+  .context strong {
+    display: none;
+  }
   .context button {
-    min-width: 27px;
-    padding: 0 6px;
+    min-width: 32px;
+    padding: 0 4px;
     gap: 3px;
+  }
+  .tip .confirm-point {
+    padding: 0 7px;
   }
   .backdrop {
     align-items: end;
@@ -796,7 +803,7 @@ h2 {
 @media (orientation: landscape) and (max-height: 550px) {
   main {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: auto minmax(0, 1fr) auto auto auto;
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
   }
   header {
     gap: 8px;
@@ -848,9 +855,5 @@ h2 {
     justify-content: center;
     gap: 8px;
     flex: initial;
-  }
-  .context {
-    min-height: 32px;
-    padding: 0;
   }
 }

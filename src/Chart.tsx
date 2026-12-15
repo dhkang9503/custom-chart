@@ -27,6 +27,7 @@ import {
 export type Cursor = {
   side: Side
   point: Point
+  raw?: Point
   snapped: boolean
   touch?: boolean
   handle?: number
@@ -160,11 +161,15 @@ export default function Chart(props: Props) {
     el.addEventListener('wheel', listener, { passive: false })
     return () => el.removeEventListener('wheel', listener)
   }, [])
-  function inspect(pos: XY, magnet: Magnet, touch = false, handle?: number) {
-    const result = snap({ x: clamp(pos.x, 0, w), y: clamp(pos.y, 0, h) }, co, data, magnet)
+  function inspect(pos: XY, touch = false, handle?: number) {
+    const result = snap({ x: clamp(pos.x, 0, w), y: clamp(pos.y, 0, h) }, co, data, props.magnet)
     props.onCursor({ side, ...result, touch, handle })
     return result.point
   }
+  // Re-evaluate the original position when switching modes. A linked cursor has no raw position.
+  useLayoutEffect(() => {
+    if (cursor?.raw && w > 1 && h > 1) inspect(co.xy(cursor.raw), cursor.touch, cursor.handle)
+  }, [props.magnet])
   function down(event: ReactPointer<HTMLCanvasElement>) {
     if (event.button !== 0 || !data.length) return
     const pos = position(event)
@@ -203,7 +208,7 @@ export default function Chart(props: Props) {
     }
     if (props.placing) {
       gesture.current = { ...common, mode: touch ? 'inspect' : 'draw', cursorStart: pos }
-      inspect(pos, props.magnet, touch)
+      inspect(pos, touch)
       return
     }
     const target = hit(drawings, co, pos, selected)
@@ -211,7 +216,8 @@ export default function Chart(props: Props) {
       if (touch && target.index >= 0) {
         const point = target.d.points[target.index]
         gesture.current = { ...common, mode: 'inspect', cursorStart: co.xy(point), handle: target.index }
-        props.onCursor({ side, point, snapped: !!point.snapped, touch, handle: target.index })
+        const raw = { t: co.t(co.xy(point).x), p: point.p }
+        props.onCursor({ side, point, raw, snapped: !!point.snapped, touch, handle: target.index })
         return
       }
       gesture.current = { ...common, mode: 'edit', target }
@@ -222,7 +228,7 @@ export default function Chart(props: Props) {
       if (gesture.current?.mode === 'pan') {
         gesture.current.mode = 'inspect'
         gesture.current.cursorStart = pos
-        inspect(pos, 'off', touch)
+        inspect(pos, touch)
       }
     }, 330)
   }
@@ -230,7 +236,7 @@ export default function Chart(props: Props) {
     const { d, index } = g.target!
     const points = d.points.slice()
     if (index >= 0) {
-      points[index] = inspect(pos, props.magnet)
+      points[index] = inspect(pos)
     } else {
       const dt = co.t(pos.x) - co.t(g.origin.x),
         dp = co.p(pos.y) - co.p(g.origin.y)
@@ -245,8 +251,7 @@ export default function Chart(props: Props) {
     const pos = position(event)
     const g = gesture.current
     if (!g || !pointers.current.has(event.pointerId)) {
-      if (!g && event.pointerType === 'mouse' && pos.x < w && pos.y < h)
-        inspect(pos, props.placing ? props.magnet : 'off')
+      if (!g && event.pointerType === 'mouse' && pos.x < w && pos.y < h) inspect(pos)
       return
     }
     pointers.current.set(event.pointerId, pos)
@@ -262,9 +267,8 @@ export default function Chart(props: Props) {
         x: g.cursorStart.x + (pos.x - g.origin.x),
         y: g.cursorStart.y + (pos.y - g.origin.y),
       }
-      const magnet = props.placing || g.handle !== undefined ? props.magnet : 'off'
-      inspect(next, magnet, event.pointerType !== 'mouse', g.handle)
-    } else if (g.mode === 'draw') inspect(pos, props.magnet)
+      inspect(next, event.pointerType !== 'mouse', g.handle)
+    } else if (g.mode === 'draw') inspect(pos)
     else if (g.mode === 'edit' && distance(pos, g.origin) > 2) edit(g, pos)
     else if (g.mode === 'scale') scalePrice(g.view, g.scale, Math.exp((pos.y - g.origin.y) * 0.008))
     else if (g.mode === 'pan' && distance(pos, g.origin) > 4) {
@@ -286,7 +290,7 @@ export default function Chart(props: Props) {
       const tap = !g.moved && distance(pos, g.origin) < 5 && performance.now() - g.start < 330
       if (tap && g.tapAction === 'confirm') props.onConfirm()
       if (g.mode === 'draw') {
-        const p = inspect(pos, props.magnet)
+        const p = inspect(pos)
         props.onPlace(p)
         props.onCursor()
       }
@@ -305,7 +309,7 @@ export default function Chart(props: Props) {
           lastTap.current = { time: g.start, pos }
           props.onSelect(g.target?.d.id)
           if (g.target || g.tapAction === 'dismiss') props.onCursor()
-          else if (g.mode === 'pan') inspect(pos, 'off', event.pointerType !== 'mouse')
+          else if (g.mode === 'pan') inspect(pos, event.pointerType !== 'mouse')
         }
       }
     }

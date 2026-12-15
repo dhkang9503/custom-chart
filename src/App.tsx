@@ -605,97 +605,94 @@ export default function App() {
           <RefreshCw />
         </button>
       )}
-      {(placing || handlePreview) && (
-        <div className="context tip">
-          <span>
-            {handlePreview
-              ? '끝점 조정'
-              : setup
-                ? markerNames[expected] +
-                  ' 차트에서 ' +
-                  (setup.points[expected].length ? 'B' : 'A') +
-                  '점 선택'
-                : tools[tool][1] + ' · ' + ((draft?.points.length ?? 0) + 1) + '번째 점 선택'}
-          </span>
-          {setup && setup.points.flat().length > 0 && (
+      <footer>
+        {placing || handlePreview ? (
+          <div className="context tip">
+            <span>
+              {handlePreview
+                ? '끝점 조정'
+                : setup
+                  ? markerNames[expected] + ' · ' + (setup.points[expected].length ? 'B' : 'A') + '점'
+                  : tools[tool][1] + ' · ' + 'ABC'[draft?.points.length ?? 0] + '점'}
+            </span>
+            {setup && setup.points.flat().length > 0 && (
+              <button
+                aria-label="이전 점"
+                onClick={() => {
+                  const points = pair((s) => setup.points[s].slice())
+                  points[points[1].length ? 1 : 0].pop()
+                  setSetup({ ...setup, points })
+                  setCursor(undefined)
+                }}
+              >
+                <ArrowLeft />
+              </button>
+            )}
+            {cursor?.touch && (
+              <button className="confirm-point" onClick={confirmCursor}>
+                <Check />
+                {handlePreview ? '수정 완료' : '점 찍기'}
+              </button>
+            )}
+            <button aria-label="취소" onClick={() => (handlePreview ? setCursor(undefined) : cancel())}>
+              <X />
+            </button>
+          </div>
+        ) : active && !doc.locked ? (
+          <div className="context">
+            <strong>{tools[active.tool][1]}</strong>
+            {active.tool === 'fib' && (
+              <button onClick={() => edit({ ...active, flip: !active.flip })} aria-label="피보나치 반전">
+                <FlipVertical2 />
+                반전
+              </button>
+            )}
+            {active.tool === 'line' && (
+              <button onClick={() => edit({ ...active, ray: !active.ray })} aria-pressed={!!active.ray}>
+                <MoveRight />
+                연장
+              </button>
+            )}
+            {mode === 'map' && (
+              <button onClick={() => copy(active)} aria-label="대응 위치에 복사">
+                <Copy />
+                복사
+              </button>
+            )}
             <button
-              aria-label="이전 점"
+              className="red"
+              aria-label="선택 작도 삭제"
               onClick={() => {
-                const points = pair((s) => setup.points[s].slice())
-                points[points[1].length ? 1 : 0].pop()
-                setSetup({ ...setup, points })
-                setCursor(undefined)
+                commit(drawings.filter((d) => d.id !== selected))
+                cancel()
               }}
             >
-              <ArrowLeft />
+              <Trash2 />
             </button>
-          )}
-          {cursor?.touch && (
-            <button className="confirm-point" onClick={confirmCursor}>
+            <button onClick={cancel} aria-label="선택 해제">
               <Check />
-              {handlePreview ? '수정 완료' : '점 찍기'}
             </button>
-          )}
-          <button aria-label="취소" onClick={() => (handlePreview ? setCursor(undefined) : cancel())}>
-            <X />
-          </button>
-        </div>
-      )}
-      {active && !doc.locked && !handlePreview && (
-        <div className="context">
-          <strong>{tools[active.tool][1]}</strong>
-          {active.tool === 'fib' && (
-            <button onClick={() => edit({ ...active, flip: !active.flip })} aria-label="피보나치 반전">
-              <FlipVertical2 />
-              반전
-            </button>
-          )}
-          {active.tool === 'line' && (
-            <button onClick={() => edit({ ...active, ray: !active.ray })} aria-pressed={!!active.ray}>
-              <MoveRight />
-              연장
-            </button>
-          )}
-          {mode === 'map' && (
-            <button onClick={() => copy(active)} aria-label="대응 위치에 복사">
-              <Copy />
-              복사
-            </button>
-          )}
-          <button
-            className="red"
-            aria-label="선택 작도 삭제"
-            onClick={() => {
-              commit(drawings.filter((d) => d.id !== selected))
-              cancel()
-            }}
-          >
-            <Trash2 />
-          </button>
-          <button onClick={cancel} aria-label="선택 해제">
-            <Check />
-          </button>
-        </div>
-      )}
-      <footer>
-        <div className="toolList">
-          {keyList(tools).map((k) => {
-            const [Icon, title] = tools[k]
-            return (
-              <button
-                key={k}
-                title={title}
-                aria-label={title}
-                aria-pressed={tool === k && !setup}
-                onClick={() => selectTool(k)}
-              >
-                <Icon />
-                <span>{title}</span>
-                <small>{k === 'fib' ? '피보' : k === 'channel' ? '채널' : title}</small>
-              </button>
-            )
-          })}
-        </div>
+          </div>
+        ) : (
+          <div className="toolList">
+            {keyList(tools).map((k) => {
+              const [Icon, title] = tools[k]
+              return (
+                <button
+                  key={k}
+                  title={title}
+                  aria-label={title}
+                  aria-pressed={tool === k && !setup}
+                  onClick={() => selectTool(k)}
+                >
+                  <Icon />
+                  <span>{title}</span>
+                  <small>{k === 'fib' ? '피보' : k === 'channel' ? '채널' : title}</small>
+                </button>
+              )
+            })}
+          </div>
+        )}
         <span className="separator" />
         <button
           className="magnet"

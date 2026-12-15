@@ -167,25 +167,38 @@ export function coordinates(w: number, h: number, view: View, scale: Scale, step
   }
 }
 export type Coords = ReturnType<typeof coordinates>
+const weakRadius = 10
+
 export function snap(pos: XY, coords: Coords, data: Candle[], mode: Magnet) {
   const raw = { t: Math.round(coords.t(pos.x)), p: coords.p(pos.y) }
-  const bar = closest(data, raw.t)
-  if (!bar || mode === 'off') return { point: raw, snapped: false }
+  const free = { point: raw, snapped: false, raw }
+  if (mode === 'off' || !data.length) return free
+
+  // On a dense chart the closest wick can belong to a neighbouring candle.
+  const candidates =
+    mode === 'strong'
+      ? [closest(data, raw.t)]
+      : data.slice(
+          lowerBound(data, Math.floor(coords.t(pos.x - weakRadius))),
+          lowerBound(data, Math.ceil(coords.t(pos.x + weakRadius)) + 1),
+        )
   let nearest = Infinity
-  let best: Point = raw
-  for (const [value, stamp] of [
-    [bar.h, bar.highAt],
-    [bar.l, bar.lowAt],
-    [bar.o, bar.t],
-    [bar.c, bar.closeAt],
-  ] as const) {
-    const dist = Math.hypot(coords.x(bar.t) - pos.x, coords.y(value) - pos.y)
-    if (dist < nearest) {
-      best = { t: stamp ?? bar.t, p: value, snapped: true }
-      nearest = dist
+  let best: Point | undefined
+  for (const bar of candidates) {
+    const dx = coords.x(bar.t) - pos.x
+    for (const [value, stamp] of [
+      [bar.h, bar.highAt],
+      [bar.l, bar.lowAt],
+      [bar.o, bar.t],
+      [bar.c, bar.closeAt],
+    ] as const) {
+      const dist = Math.hypot(dx, coords.y(value) - pos.y)
+      if (dist < nearest) {
+        best = { t: stamp ?? bar.t, p: value, snapped: true }
+        nearest = dist
+      }
     }
-    if (value === bar.l && nearest <= 4) break
   }
-  if (mode === 'weak' && nearest > 10) return { point: raw, snapped: false }
-  return { point: best, snapped: true }
+  if (!best || (mode === 'weak' && nearest > weakRadius)) return free
+  return { point: best, snapped: true, raw }
 }
