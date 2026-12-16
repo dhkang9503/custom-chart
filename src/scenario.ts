@@ -2,7 +2,6 @@ import {
   anchorRanges,
   pair,
   type Drawing,
-  DAY,
   HOUR,
   periods,
   transform,
@@ -201,13 +200,6 @@ export function planView(p: Plan, now: number, last?: number): View {
   if (last && !closed(p)) levels.push(last)
   const start = closed(p) ? p.created : now
   const times = p.kind === 'macro' ? p.path.map((v) => v.t) : []
-  if (
-    p.kind === 'trade' &&
-    p.stage === '대기' &&
-    p.deadline &&
-    Math.abs(start - p.deadline) < 120 * DAY
-  )
-    times.push(p.deadline)
   const lo = Math.min(start, ...times),
     hi = Math.max(start, ...times)
   const span = Math.max((hi - lo) * 1.6, step * (p.kind === 'macro' ? 92 : 70))
