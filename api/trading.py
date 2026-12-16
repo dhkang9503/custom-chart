@@ -4,7 +4,7 @@ import json
 import secrets
 import time
 
-from gate import CONTRACT, oid
+from gate import CONTRACT, GateError, oid
 from sizing import Refused, dec, fmt, positive, quote, require, validate_levels
 
 
@@ -113,7 +113,7 @@ class Trading:
         if s:
             active = {k: s.get(k) for k in (
                 "ticket", "plan", "settings", "stage", "warning", "failed", "protected", "stopping",
-                "revision", "open", "held", "quote", "pendingClose",
+                "revision", "open", "held", "quote", "pendingClose", "protection",
             )}
         return {"active": active, "journal": journal}
 
@@ -141,7 +141,8 @@ class Trading:
             self.db.execute("DELETE FROM executions WHERE state='preview' AND stamp<?", (clock()-7*86400000,))
 
         s = {"state": "preview", "ticket": secrets.token_hex(16), "expires": clock()+45000,
-             "member": args["member"], "quote": q, "plan": plan, "settings": settings}
+             "member": args["member"], "quote": q, "plan": plan, "settings": settings,
+             "guardMode": "entire_limit"}
         self.save(s)
         return {k: s[k] for k in ("ticket", "expires", "quote")}
 
@@ -150,7 +151,7 @@ class Trading:
         require(s and s["member"] == args["member"] and s["plan"] == args["plan"], "stale")
         if s["state"] != "preview":
             return {"accepted": True, "duplicate": True}
-        require(clock() < s["expires"], "stale")
+        require(s.get("guardMode") == "entire_limit" and clock() < s["expires"], "stale")
         plan, settings, q = s["plan"], s["settings"], s["quote"]
         fresh = await self.calculate(plan, settings)
         require(all(q[k] == fresh[k] for k in ("orders", "mode", "previousLeverage", "feeBps",
@@ -159,7 +160,8 @@ class Trading:
         now = clock()
         # Persist intent BEFORE the first exchange mutation. A crash can never resubmit an entry.
         s.update(state="active", stage="대기", started=now, cursor=now, orders={}, guards={},
-                 revision=1, originalSl=plan["sl"], open=[], held=0, failed=[], protected=False, submitting=True)
+                 revision=1, originalSl=plan["sl"], open=[], held=0, failed=[], protected=False,
+                 protection={"SL": "waiting", "TP": "waiting"}, submitting=True)
         self.save(s)
         try:
             lev = settings["leverage"]
@@ -183,7 +185,7 @@ class Trading:
         return {"accepted": True, "warning": s.get("warning"), "failed": s["failed"]}
 
     async def submit(self, s):
-        orders, plan = s["quote"]["orders"], s["plan"]
+        orders = s["quote"]["orders"]
         for offset in range(0, len(orders), 10):
             if offset:
                 # A stop or a cancellation may have happened during a prior chunk.
@@ -199,9 +201,7 @@ class Trading:
                 tag = "t-c" + s["ticket"][:20] + "-" + str(i)
                 s["orders"][tag] = {"index": i}
                 batch.append({"contract": CONTRACT, "size": row["size"], "price": row["price"],
-                              "tif": "gtc", "text": tag,
-                              "tpsl_tp_trigger_price": fmt(dec(plan["tp"])),
-                              "tpsl_sl_trigger_price": fmt(dec(plan["sl"]))})
+                              "tif": "gtc", "text": tag})
             self.save(s)
             results = await self.gate.request("POST", "batch_orders", batch)
             require(isinstance(results, list) and len(results) == len(batch))
@@ -235,10 +235,7 @@ class Trading:
                 item["id"] = o["id"]
         ids = {v["id"] for v in s["orders"].values() if v.get("id")}
         opened = [o for o in snap["orders"] if o["id"] in ids]
-        guards = [o for o in snap["orders"] if o["id"].startswith("trigger:") and
-                  (o.get("parentId") in ids or o["id"] in s["guards"])]
-        for o in guards:
-            s["guards"][o["id"]] = o["kind"]
+        guards = [o for o in snap["orders"] if o["id"] in s["guards"]]
         trades = self.history(s, "fills")
         fills = [o for o in trades if o["orderId"] in ids]
         if fills:
@@ -263,45 +260,90 @@ class Trading:
                     else "orders/" + oid(key))
             await self.gate.request("DELETE", path)
 
-    async def guard(self, s, kind, price):
-        long = s["plan"]["side"] == "LONG"
-        body = {"initial": {"contract": CONTRACT, "size": 0, "price": "0", "tif": "ioc",
+    @staticmethod
+    def guard_body(plan, kind):
+        # Gate resolves size=0 + close at trigger time, including later fills.
+        # A nonzero GTC limit stays on the book if the market gaps through it.
+        long = plan["side"] == "LONG"
+        price = fmt(positive(plan[kind.lower()]))
+        return {"initial": {"contract": CONTRACT, "size": 0, "price": price, "tif": "gtc",
                             "close": True, "reduce_only": True},
-                "trigger": {"price": fmt(dec(price)), "price_type": 0, "strategy_type": 0,
+                "trigger": {"price": price, "price_type": 0, "strategy_type": 0,
                             "rule": 1 if long == (kind == "TP") else 2, "expiration": 604800},
                 "order_type": "close-" + ("long" if long else "short") + "-position"}
-        result = await self.gate.request("POST", "price_orders", body)
-        key = "trigger:" + oid(result["id"])
-        s["guards"][key] = kind
+
+    @staticmethod
+    def matches_guard(order, plan, kind):
+        target = dec(plan[kind.lower()])
+        return (order["kind"] == kind and order["closeAll"] and order["reduceOnly"]
+                and order["side"] == ("SELL" if plan["side"] == "LONG" else "BUY")
+                and order["orderType"] == "close-" + plan["side"].lower() + "-position"
+                and order["triggerBasis"] == 0 and order["timeInForce"] == "gtc"
+                and dec(order["price"]) == target and dec(order["triggerPrice"]) == target)
+
+    async def ensure_guard(self, s, kind, guards, pos):
+        # Never infer ownership from price or blindly repeat a lost POST after restart.
+        if kind in s.get("rejectedGuards", {}):
+            return "error"
+        if kind in s.get("pendingGuards", {}):
+            return "unknown"
+        keys = [key for key, leg in s["guards"].items() if leg == kind]
+        if len(keys) > 1:
+            return "error"
+        if keys:
+            key = keys[0]
+            current = next((o for o in guards if o["id"] == key), None)
+            if current is None:
+                # A triggered GTC order may still be resting or partially filled.
+                # Missing from the trigger list alone is NOT a reason to resubmit.
+                raw = await self.gate.get("price_orders/" + oid(key[8:]))
+                require(oid(raw["id"]) == key[8:], "protection")
+                if raw.get("status") == "open":
+                    current = self.gate.order(raw, pos)
+                elif raw.get("finish_as") == "succeeded" or raw.get("trade_id") not in (None, "", 0, "0"):
+                    return "triggered"
+                elif raw.get("status") == "finished" and raw.get("finish_as") in ("cancelled", "expired"):
+                    del s["guards"][key]
+                else:
+                    return "error"
+            if current:
+                return "confirmed" if self.matches_guard(current, s["plan"], kind) else "error"
+
+        body = self.guard_body(s["plan"], kind)
+        s.setdefault("pendingGuards", {})[kind] = clock()
         self.save(s)
-        return key
+        try:
+            result = await self.gate.request("POST", "price_orders", body)
+        except GateError as error:
+            if error.status in (400, 401, 403, 404, 422):
+                del s["pendingGuards"][kind]
+                s.setdefault("rejectedGuards", {})[kind] = error.label
+                self.save(s)
+            raise
+        key = "trigger:" + oid(result["id"])
+        require(key not in s["guards"], "protection")
+        s["guards"][key] = kind
+        del s["pendingGuards"][kind]
+        self.save(s)
+        self.service.wake.set()
+        return "checking"
 
     async def protect(self, s, guards, pos):
-        # Attached native triggers protect each fill even while EC2 is down.
-        # If their combined size is insufficient, add a position-wide close trigger.
-        ok = True
-        for kind in ("SL", "TP"):
-            target = s["plan"][kind.lower()]
-            side = "SELL" if pos["side"] == "LONG" else "BUY"
-            linked = [o for o in guards if o["kind"] == kind and o["reduceOnly"] and o["side"] == side]
-            correct = [o for o in linked if o["triggerPrice"] == target]
-            full = [o for o in correct if o["closeAll"]]
-            covered = sum((dec(o["quantity"]) for o in correct), dec(0))
-            if not full and covered < dec(pos["quantity"]):
-                ok = False
-                # Do not duplicate a write on unknown acknowledgement. Reconcile first.
-                last = s.get("last" + kind, 0)
-                if last and clock() - last <= 20000:
-                    s["stopping"] = "protect"
-                if clock() - last > 20000:
-                    s["last" + kind] = clock()
-                    self.save(s)
-                    await self.guard(s, kind, target)
-            elif full and not s["open"]:
-                obsolete = [o for o in linked if o["id"] != full[0]["id"]]
-                if obsolete:
-                    await self.cancel(obsolete)
-        return ok
+        # Submit both legs on the first owned fill. A slow/failing leg must not
+        # delay the other. Confirm the two IDs against the exchange on every read.
+        async def check(kind):
+            try:
+                return await self.ensure_guard(s, kind, guards, pos)
+            except Exception:
+                return "unknown" if kind in s.get("pendingGuards", {}) else "error"
+
+        sl, tp = await asyncio.gather(check("SL"), check("TP"))
+        s["protection"] = {"SL": sl, "TP": tp}
+        if "triggered" in (sl, tp):
+            s.update(warning="limitPending", stopping="exit")
+        if any(status in ("unknown", "error") for status in (sl, tp)):
+            s.update(warning="protection", stopping="protect")
+        return sl == tp == "confirmed"
 
     def finish(self, s, cause, result=None):
         if result:
@@ -333,10 +375,20 @@ class Trading:
         opened, guards, pending, filled = self.identify(s, snap)
         pos, plan = snap["position"], s["plan"]
         held = pos["quantity"] if pos else 0
+        s["protected"] = False
+        s["protection"] = dict.fromkeys(("SL", "TP"), "checking" if pos or filled else "waiting")
+        # Gate's parallel reads can straddle a fill. Re-read once in this cycle
+        # before classifying new exposure as external or a reduction as an exit.
+        previous = held
+        if (not s.get("mixed") and (not pos or pos["side"] == plan["side"])
+                and (dec(held) > filled or (dec(held) < filled and not s.get("stopping")))):
+            snap = await self.service.read_snapshot()
+            opened, guards, pending, filled = self.identify(s, snap)
+            pos = snap["position"]
+            held = pos["quantity"] if pos else 0
         ids = [o["id"] for o in opened]
         if (ids, held) != (s["open"], s["held"]):
             s.update(open=ids, held=held, revision=s["revision"]+1)
-        s["protected"] = False
         if s.get("warning") not in ("partial", "uncertain"):
             s.pop("warning", None)
         if not filled and not pos and plan.get("cancel") and not s.get("stopping"):
@@ -354,10 +406,7 @@ class Trading:
             return
         # Any reduction stops accumulation, including a manual partial close on Gate.
         if filled and dec(held) < filled and not s.get("stopping"):
-            # The position and open-order snapshots arrive on independent REST calls.
-            # Confirm a reduction before deleting the rest of an otherwise healthy grid.
-            current = await self.gate.get("positions/" + CONTRACT)
-            if self.gate.btc(current["size"]) == held:
+            if previous == held:
                 s["stopping"] = "exit"
             else:
                 self.service.wake.set()
@@ -370,9 +419,7 @@ class Trading:
             except Exception:
                 s["warning"] = "protection"
                 s["stopping"] = "protect"
-            if not s["protected"]:
-                s["warning"] = "protection"
-            elif not s.get("pendingClose") and s.get("warning") == "uncertain" and not pending:
+            if s["protected"] and not s.get("pendingClose") and s.get("warning") == "uncertain" and not pending:
                 s.pop("warning", None)
             if s.get("pendingClose"):
                 if any(o.get("tag") == s["pendingClose"] for o in self.history(s, "completed")):
@@ -465,6 +512,9 @@ class Trading:
                 "size": fmt(-part if pos["side"] == "LONG" else part), "text": tag,
             })
         else:
+            require(s.get("protected") and len(guards) == 2 and
+                    all(self.matches_guard(o, s["plan"], s["guards"][o["id"]]) for o in guards),
+                    "protection")
             plan = {**s["plan"], "tp": args["tp"], "sl": args["sl"]}
             _, _, tp, sl = validate_levels(plan, dec(q["tick"]))
             original = dec(s["originalSl"])
@@ -476,18 +526,17 @@ class Trading:
                 price = plan[kind.lower()]
                 if price == s["plan"][kind.lower()]:
                     continue
-                # Amend a position-wide trigger in place. For linked child orders,
-                # install and confirm the new guard before removing old coverage.
-                full = next((o for o in guards if o["kind"] == kind and o["closeAll"]
-                             and not o.get("parentId")), None)
-                if full:
-                    key = oid(full["id"][8:])
-                    await self.gate.request("PUT", "price_orders/amend/" + key,
-                                            {"order_id": int(key), "trigger_price": fmt(dec(price)),
-                                             "close": True, "size": 0, "price": "0", "price_type": 0})
-                else:
-                    await self.guard(s, kind, price)
-                s["plan"][kind.lower()] = price
+                full = next((o for o in guards if s["guards"][o["id"]] == kind and
+                             self.matches_guard(o, s["plan"], kind)), None)
+                require(full, "protection")
+                key = oid(full["id"][8:])
+                limit = fmt(dec(price))
                 s["protected"] = False
+                s["protection"][kind] = "checking"
+                self.save(s)
+                await self.gate.request("PUT", "price_orders/amend/" + key,
+                                        {"order_id": int(key), "trigger_price": limit,
+                                         "close": True, "size": 0, "price": limit, "price_type": 0})
+                s["plan"][kind.lower()] = price
                 self.save(s)
         return {"accepted": True}
