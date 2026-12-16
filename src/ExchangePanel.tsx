@@ -7,6 +7,7 @@ import {
   comparePlan,
   hasAccountSummary,
   orderPlan,
+  syncProblem,
   type ExchangeSnapshot,
 } from './exchange.ts'
 import { OrderPanel, JournalRow } from './OrderPanel.tsx'
@@ -20,6 +21,7 @@ const side = (value: string) => (value === 'LONG' ? '롱' : '숏')
 type State = {
   status: 'off' | 'error' | 'ready'
   issue?: 'disabled' | 'denied'
+  problem?: string
   data?: ExchangeSnapshot
 }
 
@@ -64,10 +66,13 @@ export function useExchange(enabled: boolean) {
         } else if (res.ok && data?.fresh === true && hasAccountSummary(data)) {
           setState({ status: 'ready', data })
           if (data.trading?.active) delay = 3000
-        } else throw Error()
+        } else {
+          setState({ status: 'error', problem: syncProblem(res.ok ? 'invalid_data' : data?.reason) })
+          delay = 20000
+        }
       } catch {
         if (active && request === controller) {
-          setState({ status: 'error' })
+          setState({ status: 'error', problem: controller.signal.aborted ? syncProblem('client_timeout') : '' })
           delay = 20000
         }
       } finally {
@@ -121,7 +126,7 @@ export function ExchangePanel({ view, trade: saved }: { view: ExchangeView; trad
   if (!data)
     return (
       <div className="ex-panel">
-        <p className="sc-warn">Gate 갱신 지연 · 이전 계좌 수치는 숨겼어요.</p>
+        <p className="sc-warn">Gate 갱신 지연 · {view.problem || '이전 계좌 수치는 숨겼어요.'}</p>
         <button onClick={view.reload}>
           <RefreshCw /> 다시 조회
         </button>

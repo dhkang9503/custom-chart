@@ -72,6 +72,27 @@ export type ExchangeSnapshot = {
   streaming: boolean
 }
 
+export function syncProblem(reason: unknown): string {
+  if (typeof reason !== 'string') return ''
+  const messages: Record<string, string> = {
+    api_denied: 'EC2가 조회 서명을 거절했어요. 양쪽 PROXY_SECRET과 서버 시각을 확인해 주세요.',
+    stale: 'EC2에 최신 Gate 계좌 정보가 없어요. Gate 동기화 상태를 확인해 주세요.',
+    invalid_data: '계좌 응답 형식이 올바르지 않아 수치를 숨겼어요.',
+    timeout: 'EC2 응답이 늦어 조회를 중단했어요.',
+    vpc_binding: '계좌 서비스에 VPC 연결이 설정되지 않았어요.',
+    vpc_error: 'Worker에서 EC2로 연결하지 못했어요.',
+    worker_error: 'Worker에서 계좌 조회를 처리하지 못했어요.',
+    client_timeout: '차트가 서버 응답을 기다리다 시간이 초과됐어요.',
+    connection_refused: 'EC2 연결이 거절됐어요. VPC의 HTTP 포트와 API 실행 상태를 확인해 주세요.',
+    dns_error: '터널에서 대상 주소를 찾지 못했어요. VPC 주소와 QUIC 연결을 확인해 주세요.',
+  }
+  if (Object.hasOwn(messages, reason)) return messages[reason] + ' (' + reason + ')'
+  if (/^api_http_[1-5]\d\d$/.test(reason)) return '계좌 API 응답 오류 · HTTP ' + reason.slice(-3)
+  if (/^(connection|destination|proxy|dns|tls|http)_[a-z_]{1,32}$|^rate_limited$/.test(reason))
+    return 'VPC 연결 오류 · ' + reason
+  return ''
+}
+
 // The summary is visible even when the Gate tab is closed. A partial snapshot
 // must not break the chart or be mistaken for an empty position.
 export function hasAccountSummary(data: ExchangeSnapshot | null | undefined) {

@@ -131,22 +131,45 @@ export async function notify(storage, events) {
   })
 }
 
+// Only fixed categories may cross the room boundary. VPC exceptions and
+// upstream responses can contain private host names, headers and account data.
+const vpcErrors = new Set([
+  'connection_refused', 'connection_terminated', 'connection_timeout',
+  'connection_limit_reached', 'connection_read_timeout', 'connection_write_timeout',
+  'destination_unavailable', 'destination_not_found', 'destination_ip_prohibited',
+  'destination_ip_unroutable', 'proxy_loop_detected', 'dns_error', 'dns_timeout',
+  'tls_protocol_error', 'tls_certificate_error', 'http_request_error',
+  'http_request_denied', 'http_protocol_error', 'http_response_incomplete',
+  'rate_limited', 'proxy_internal_error',
+])
+class ApiFailure extends Error {}
+function proxyFailure(error) {
+  if (error?.name === 'TimeoutError' || error?.name === 'AbortError') return 'timeout'
+  const code = /\bProxyError:\s*([a-z_]+)\b/i.exec(error?.message ?? '')?.[1]
+  if (vpcErrors.has(code)) return code
+  if (vpcErrors.has(error?.code)) return error.code
+  return 'vpc_error'
+}
+
 export async function readExchange(storage, env, member, resource) {
   const paired = async () => (await storage.get('room'))?.members.includes(member)
   if (!resources.has(resource) || !(await paired())) return denied()
   const path = '/v1/' + resource + '?symbol=BTCUSDT'
   try {
     const res = await signed(env, 'GET', path, '', 5000)
-    if (!res.ok) throw Error()
-    const data = await res.json()
-    if (data?.symbol !== 'BTCUSDT' || data.exchange !== 'gate') throw Error()
+    if (res.status === 401 || res.status === 403) throw new ApiFailure('api_denied')
+    if (!res.ok && res.status !== 503) throw new ApiFailure('api_http_' + res.status)
+    const data = await res.json().catch(() => null)
+    if (res.status === 503 && data?.error === 'stale') throw new ApiFailure('stale')
+    if (!res.ok) throw new ApiFailure('api_http_' + res.status)
+    if (data?.symbol !== 'BTCUSDT' || data.exchange !== 'gate') throw new ApiFailure('invalid_data')
     if (
       resource !== 'health' &&
       (!data.fresh ||
         !Number.isSafeInteger(data.syncedAt) ||
         Math.abs(Date.now() - data.syncedAt) > 45000)
     )
-      throw Error()
+      throw new ApiFailure('stale')
     const payload = {
       exchange: 'gate',
       symbol: 'BTCUSDT',
@@ -164,7 +187,7 @@ export async function readExchange(storage, env, member, resource) {
         !Number.isFinite(data.account.equity) ||
         !Object.hasOwn(data, 'position')
       )
-        throw Error()
+        throw new ApiFailure('invalid_data')
       for (const k of ['account', 'position', 'orders', 'fills', 'history']) payload[k] = data[k]
       payload.canTrade = data.enabled === true && tradingConfigured(env)
       if (data.trading) payload.trading = data.trading
@@ -172,8 +195,10 @@ export async function readExchange(storage, env, member, resource) {
     } else if (resource !== 'health') payload[resource] = data[resource]
     if (!(await paired())) return denied()
     return response(payload)
-  } catch {
-    return response({ error: 'unavailable' }, 503)
+  } catch (error) {
+    if (!(await paired())) return denied()
+    const reason = error instanceof ApiFailure ? error.message : 'worker_error'
+    return response({ error: 'unavailable', reason }, 503)
   }
 }
 
@@ -189,24 +214,30 @@ async function signed(env, method, path, body = '', timeout = 25000) {
     message(time, nonce, method, path, body),
   )
   const signature = Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join('')
-  const res = await env.CHART_API.fetch(apiOrigin + path, {
-    method,
-    body: body || undefined,
-    redirect: 'manual',
-    cache: 'no-store',
-    signal: AbortSignal.timeout(timeout),
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Chart-Time': time,
-      'X-Chart-Nonce': nonce,
-      'X-Chart-Signature': signature,
-    },
-  })
+  if (!hasVpcBinding(env)) throw new ApiFailure('vpc_binding')
+  let res
+  try {
+    res = await env.CHART_API.fetch(apiOrigin + path, {
+      method,
+      body: body || undefined,
+      redirect: 'manual',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(timeout),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Chart-Time': time,
+        'X-Chart-Nonce': nonce,
+        'X-Chart-Signature': signature,
+      },
+    })
+  } catch (error) {
+    throw new ApiFailure(proxyFailure(error))
+  }
   if (
     (res.status >= 300 && res.status < 400) ||
     !res.headers.get('Content-Type')?.includes('application/json')
   )
-    throw Error()
+    throw new ApiFailure(res.ok ? 'invalid_data' : 'api_http_' + res.status)
   return res
 }
 

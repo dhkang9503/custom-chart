@@ -129,7 +129,7 @@ export function ExchangeSummary({ view }: { view: ExchangeView }) {
       : issue === 'denied'
         ? '이 공유 차트에는 Gate 조회 권한이 없어요.'
         : status === 'error'
-          ? '계좌 갱신이 지연되어 이전 잔고와 포지션을 숨겼어요.'
+          ? view.problem || '계좌 갱신이 지연되어 이전 잔고와 포지션을 숨겼어요.'
           : ''
   const label = issue ? '연동 확인' : status === 'error' ? '갱신 지연' : '조회 중'
   return (
