@@ -44,6 +44,18 @@ def validate_levels(plan, tick):
     return low, high, tp, sl
 
 
+def entry_book(plan, book):
+    # GTC may take liquidity up to the original limit. The two exit triggers
+    # still need to be on the correct sides of Gate's last trade.
+    long = plan["side"] == "LONG"
+    current = positive(book["last"])
+    edge = positive(book["lowest_ask"] if long else book["highest_bid"])
+    sl, tp = positive(plan["sl"]), positive(plan["tp"])
+    require(min(current, edge) > sl if long else max(current, edge) < sl, "stopReached")
+    require(current < tp if long else current > tp, "targetReached")
+    return edge
+
+
 def quote(plan, settings, contract, raw, account, book):
     require(contract["name"] == CONTRACT and not contract.get("in_delisting")
             and contract.get("status", "trading") == "trading", "contract")
@@ -58,8 +70,7 @@ def quote(plan, settings, contract, raw, account, book):
     low, high, tp, sl = validate_levels(plan, tick)
     long = plan["side"] == "LONG"
     first, last = (high, low) if long else (low, high)
-    require(first < positive(book["lowest_ask"]) if long else
-            first > positive(book["highest_bid"]), "marketable")
+    edge = entry_book(plan, book)
     risk = positive(plan["risk"])
     require(risk <= 3, "risk")
     count, leverage, shape = (settings[k] for k in ("count", "leverage", "shape"))
@@ -109,7 +120,10 @@ def quote(plan, settings, contract, raw, account, book):
     require(loss <= risk_limit and total(margins, sizes) <= margin_limit, "risk")
     cross = not dec(raw["leverage"])
     old = dec(raw.get("cross_leverage_limit") or 0) if cross else dec(raw["leverage"])
+    immediate = sum(p >= edge if long else p <= edge for p in prices)
     return {
+        "bestPrice": float(edge), "immediateCount": immediate,
+        "immediateQuantity": float(unit * sum(sizes[:immediate])),
         "orders": [{"price": fmt(p), "size": fmt(step * n * (1 if long else -1)),
                     "quantity": float(unit * n)} for p, n in zip(prices, sizes)],
         "quantity": float(quantity), "average": float(avg), "margin": float(notional / leverage),

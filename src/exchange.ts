@@ -179,6 +179,9 @@ export function orderPlan(t: Trade) {
 export type GridSettings = { count: number; leverage: number; shape: 'flat' | 'up' | 'down' }
 export type Quote = {
   orders: { price: string; size: string; quantity: number }[]
+  bestPrice: number
+  immediateCount: number
+  immediateQuantity: number
   quantity: number
   average: number
   margin: number
