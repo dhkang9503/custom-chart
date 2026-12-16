@@ -94,6 +94,66 @@ test('an unused invitation, a different room or a revoked key cannot read the ac
   )
 })
 
+test('all four browsers see the same Gate data and a shared, versioned chart preference', async () => {
+  const { env, data } = setup()
+  const keys = [key, peer, id(), id()]
+  data.get('room').members = keys.map(digest)
+  const original = structuredClone(data.get('room'))
+  const accountData = {
+    account: { equity: 780 },
+    position: { side: 'LONG', quantity: 0.01, entryPrice: 48670.5 },
+    orders: [{ kind: 'TP' }, { kind: 'SL' }],
+    fills: [{ id: 'trade' }],
+    history: [{ id: 'closed' }],
+    trading: { active: { id: 'pc' }, journal: [{ id: 'previous' }] },
+  }
+  let reads = 0
+  env.CHART_API.fetch = async (url, options) => {
+    assert.equal(options.method, 'GET')
+    assert.equal(url, api + '/v1/snapshot?symbol=BTCUSDT')
+    reads++
+    return Response.json({ ...payload(), ...accountData, display: { visible: false, revision: 99 } })
+  }
+  const toggle = (key, visible, revision) =>
+    worker.fetch(request('exchange/display', { room, key, command: { visible, revision } }), env)
+  async function checkAll(visible, revision) {
+    for (const key of keys) {
+      const res = await worker.fetch(request('exchange/snapshot', { room, key }), env)
+      const info = await res.json()
+      assert.deepEqual(info.display, { visible, revision })
+      assert.equal(info.canTrade, false)
+      for (const [field, value] of Object.entries(accountData)) assert.deepEqual(info[field], value)
+    }
+  }
+  await checkAll(true, 0)
+  const result = await toggle(keys[3], false, 0)
+  assert.equal(result.status, 200)
+  assert.match(result.headers.get('cache-control'), /no-store/)
+  await checkAll(false, 1)
+  const conflict = await toggle(peer, true, 0)
+  assert.equal(conflict.status, 409)
+  assert.deepEqual(await conflict.json(), { display: { visible: false, revision: 1 } })
+  assert.equal((await toggle(key, true, 1)).status, 200)
+  await checkAll(true, 2)
+  assert.equal(reads, 12)
+  assert.deepEqual([...data], [['room', original], ['gate-display', { visible: true, revision: 2 }]])
+})
+
+test('only paired browsers can change Gate display settings, without a trading request', async () => {
+  const { env, data } = setup()
+  const set = (command, props = {}, headers = {}) =>
+    worker.fetch(request('exchange/display', { room, key, command, ...props }, headers), env)
+  const valid = { visible: false, revision: 0 }
+  for (const invalid of [undefined, {}, { ...valid, visible: 0 }, { ...valid, revision: -1 }, { visible: true }])
+    assert.equal((await set(invalid)).status, 400)
+  assert.equal((await set(valid, { room: id() })).status, 403)
+  assert.equal((await set(valid, { key: id() })).status, 403)
+  assert.equal((await set(valid, {}, { Origin: 'https://evil.invalid' })).status, 403)
+  data.get('room').members = [digest(peer)]
+  assert.equal((await set(valid)).status, 403)
+  assert.equal(data.has('gate-display'), false)
+})
+
 test('GET allowlist, signed request and response isolation, including revocation in flight', async () => {
   const { env, data, storage } = setup()
   const call = (name, send) => {

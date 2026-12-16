@@ -8,6 +8,7 @@ import {
   hasAccountSummary,
   orderPlan,
   syncProblem,
+  type ExchangeDisplay,
   type ExchangeSnapshot,
 } from './exchange.ts'
 import { OrderPanel, JournalRow } from './OrderPanel.tsx'
@@ -25,11 +26,18 @@ type State = {
   data?: ExchangeSnapshot
 }
 
+// A poll started before a settings change can finish after the write.
+function latestDisplay(a?: ExchangeDisplay, b?: ExchangeDisplay) {
+  return (a?.revision ?? -1) > (b?.revision ?? -1) ? a : b
+}
+
 // Account data lives in memory only, separate from both personal and shared
 // drawings. Clear it when the tab is hidden or the pairing changes.
 export function useExchange(enabled: boolean) {
   const [state, setState] = useState<State>({ status: 'off' })
-  const [overlay, show] = useState(false)
+  const overlay = !!state.data && (state.data.display?.visible ?? true)
+  const [savingDisplay, setSavingDisplay] = useState(false)
+  const [displayError, setDisplayError] = useState('')
   const [refresh, tick] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
   useEffect(() => {
@@ -61,11 +69,13 @@ export function useExchange(enabled: boolean) {
         if (!active || controller !== request) return
         if (res.status === 403 || data?.error === 'disabled') {
           setState({ status: 'off', issue: res.status === 403 ? 'denied' : 'disabled' })
-          show(false)
           delay = 120000
         } else if (res.ok && data?.fresh === true && hasAccountSummary(data)) {
-          setState({ status: 'ready', data })
-          if (data.trading?.active) delay = 3000
+          setState((prev) => ({
+            status: 'ready',
+            data: { ...data, display: latestDisplay(prev.data?.display, data.display) },
+          }))
+          if (data.trading?.active || data.position || data.orders.length) delay = 3000
         } else {
           setState({ status: 'error', problem: syncProblem(res.ok ? 'invalid_data' : data?.reason) })
           delay = 20000
@@ -100,16 +110,17 @@ export function useExchange(enabled: boolean) {
         clear()
         setRefreshing(false)
         setState({ status: 'off', issue: 'denied' })
-        show(false)
       }
     }
     void poll()
     document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('online', visibility)
     window.addEventListener('storage', pairing)
     return () => {
       active = false
       clear()
       document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('online', visibility)
       window.removeEventListener('storage', pairing)
     }
   }, [enabled, refresh])
@@ -117,7 +128,49 @@ export function useExchange(enabled: boolean) {
     setRefreshing(true)
     tick((v) => v + 1)
   }
-  return { ...state, overlay, show, reload, refreshing }
+  async function show(visible: boolean) {
+    const member = getMember()
+    if (!enabled || !member || !state.data || savingDisplay) return
+    setSavingDisplay(true)
+    setDisplayError('')
+    try {
+      const command = { visible, revision: state.data.display?.revision ?? 0 }
+      const res = await fetch('/api/exchange/display', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
+        body: JSON.stringify({ ...member, command }),
+      })
+      const result = await res.json()
+      const next = getMember()
+      if (next?.room !== member.room || next.key !== member.key) return
+      if (res.status === 403 || result?.error === 'disabled') {
+        setState({ status: 'off', issue: res.status === 403 ? 'denied' : 'disabled' })
+        reload()
+        return
+      }
+      const display = result?.display
+      if (
+        (!res.ok && res.status !== 409) ||
+        typeof display?.visible !== 'boolean' ||
+        !Number.isSafeInteger(display.revision)
+      )
+        throw new Error()
+      setState((prev) =>
+        prev.data
+          ? { ...prev, data: { ...prev.data, display: latestDisplay(prev.data.display, display) } }
+          : prev,
+      )
+      if (res.status === 409) setDisplayError('다른 기기에서 바꾼 최신 설정을 적용했어요.')
+    } catch {
+      setDisplayError('표시 설정 저장을 확인하지 못했어요. 다시 조회해 주세요.')
+    } finally {
+      setSavingDisplay(false)
+    }
+  }
+  return { ...state, overlay, show, savingDisplay, displayError, reload, refreshing }
 }
 export type ExchangeView = ReturnType<typeof useExchange>
 
@@ -209,10 +262,14 @@ export function ExchangePanel({ view, trade: saved }: { view: ExchangeView; trad
         <button
           className="ex-display"
           aria-pressed={view.overlay}
+          disabled={view.savingDisplay}
           onClick={() => view.show(!view.overlay)}
         >
           {view.overlay ? <Eye /> : <EyeOff />} 차트에 평단·체결 표시
         </button>
+        <small role="status">
+          {view.displayError || (view.savingDisplay ? '저장 중…' : '연결된 모든 기기에 함께 적용돼요.')}
+        </small>
       </div>
       {trade && c && (
         <div className="ex-card">
