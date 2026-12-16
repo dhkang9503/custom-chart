@@ -9,18 +9,52 @@ import re
 import secrets
 import subprocess
 import time
+import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, ClientTimeout, web
 
-from gate import Gate
+from gate import Gate, GateError
 from ledger import Ledger
 from trading import Trading
 from sizing import Refused, require
 
 EVENTS = "/api/exchange/events"
 RESOURCES = ("health", "account", "positions", "orders", "fills", "history", "snapshot")
+
+
+def failure_code(error):
+    """Only fixed categories and source line numbers may reach a public build log."""
+    if isinstance(error, GateError):
+        return f"gate {error.route} {error.status} {error.label}"
+    if isinstance(error, KeyError) and error.args and error.args[0] in (
+            "CHART_ORIGIN", "GATE_API_KEY", "GATE_API_SECRET", "PROXY_SECRET"):
+        return "missing " + error.args[0]
+    category = type(error).__name__
+    if category not in ("KeyError", "ValueError", "TypeError", "AttributeError", "IndexError",
+                        "InvalidOperation", "FileNotFoundError", "CalledProcessError", "TimeoutExpired",
+                        "ClientConnectorError", "TimeoutError", "ContentTypeError", "JSONDecodeError",
+                        "PermissionError", "OperationalError", "OSError"):
+        category = "other"
+    locations = []
+    for frame, line in traceback.walk_tb(error.__traceback__):
+        source = Path(frame.f_code.co_filename).name
+        if source in ("server.py", "gate.py", "ledger.py", "trading.py"):
+            locations.append(f"{source}:{line}")
+    return " ".join([category, *locations[-3:]])
+
+
+def report_failure(error):
+    code = failure_code(error)
+    # The deploy script creates a private marker for this release only.
+    marker = Path(__file__).with_name(".readiness")
+    try:
+        if marker.is_file():
+            marker.write_text(code + "\n")
+    except OSError:
+        pass
+    return code
 
 
 def signature(secret, stamp, nonce, method, path, payload=""):
@@ -79,8 +113,7 @@ class Service:
                 backoff = 2
             except Exception as e:
                 self.healthy = False
-                reason = str(e) if type(e) is RuntimeError and re.fullmatch(r"Gate HTTP \d+", str(e)) else type(e).__name__
-                logging.warning("Exchange sync failed (%s)", reason)
+                logging.warning("Exchange sync failed (%s)", report_failure(e))
                 await asyncio.sleep(backoff)
                 backoff = min(5 if self.trading.active else 60, backoff * 2)
                 continue
@@ -228,7 +261,7 @@ def application(service, keys=None):
     return app
 
 
-if __name__ == "__main__":
+def main():
     os.umask(0o077)
     key, secret, proxy, chart, write = settings()
     state = Path.home() / ".local/state/chart-api"
@@ -236,3 +269,11 @@ if __name__ == "__main__":
     ledger = Ledger(state / (hashlib.sha256(key.encode()).hexdigest() + ".sqlite"))
     web.run_app(application(Service(ledger, proxy, chart, write), (key, secret)),
                 host="127.0.0.1", port=8789, access_log=None)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:
+        logging.error("Startup failed (%s)", report_failure(exc))
+        raise SystemExit(1) from None

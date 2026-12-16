@@ -37,6 +37,7 @@ rollback() {
 }
 set -E
 trap rollback ERR
+: > "$release/.readiness"
 select_release "$release"
 systemctl --user enable chart-api.service
 systemctl --user restart chart-api.service
@@ -44,9 +45,14 @@ for _ in {1..40}; do
   if systemctl --user is-active --quiet chart-api.service && \
      curl --fail --silent --max-time 2 http://127.0.0.1:8789/readyz | grep -q '"ready": true'; then
     trap - ERR
+    rm -f "$release/.readiness"
     echo "Gate sync ready."
     exit 0
   fi
   sleep 2
 done
+echo "Readiness timed out. Service state and sanitized failure category:" >&2
+systemctl --user show chart-api.service -p ActiveState -p SubState -p ExecMainStatus >&2 || true
+grep -E '^[a-zA-Z0-9_ .:]{1,120}$' "$release/.readiness" >&2 || true
+rm -f "$release/.readiness" || true
 rollback
