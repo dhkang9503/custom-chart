@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import worker, { DrawingRoom, validDrawings } from '../worker/index.js'
+import worker, { DrawingRoom } from '../worker/index.js'
+import { validDrawings } from '../worker/validation.js'
 import { reconcile, splitInvite } from '../src/room.ts'
 
 const a = 'a'.repeat(32),
