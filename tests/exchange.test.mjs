@@ -54,8 +54,7 @@ function setup() {
       get: (r) => {
         assert.equal(r, room)
         return {
-          fetch: (url, options) =>
-            new DrawingRoom({ storage }, env).fetch(new Request(url, options)),
+          fetch: (url, options) => new DrawingRoom({ storage }, env).fetch(new Request(url, options)),
         }
       },
     },
@@ -195,4 +194,179 @@ test('risk comparison uses remaining entry quantities only, with direction and z
   const short = { ...t, side: 'SHORT', sl: 43500 }
   assert.equal(comparePlan(snapshot, short).opposite, true)
   assert.equal(comparePlan({ ...snapshot, position: null }, short).allLoss, 10)
+})
+
+const plan = () => ({
+  kind: 'trade',
+  id: 'btc',
+  side: 'SHORT',
+  low: 48670,
+  high: 48950,
+  tp: 44750,
+  sl: 51200,
+  trigger: '이하',
+  cancel: 43656,
+  risk: 3,
+  stage: '대기',
+  title: '숏',
+  period: '1H',
+  created: Date.now(),
+  updated: Date.now(),
+  reason: '',
+  review: '',
+  parent: '',
+})
+async function liveRoom() {
+  const { env, data, storage } = setup()
+  const t = plan()
+  data.get('room').plans = [t]
+  env.TRADE_SECRET = id() + id()
+  env.TRADE_DEVICE_IDS = member
+  storage.setAlarm = async (v) => data.set('alarm', v)
+  storage.deleteAlarm = async () => data.delete('alarm')
+  storage.getAlarm = async () => data.get('alarm')
+  storage.delete = async (k) => data.delete(k)
+  return { env, data, storage, t }
+}
+test('writes require a distinct secret and device allowlist, not just snapshot access', async () => {
+  const { env, storage, t } = await liveRoom()
+  const input = { plan: t, settings: { count: 5, shape: 'flat', leverage: 10 } }
+  const submit = () => worker.fetch(request('exchange/preview', { key, room, command: input }), env)
+  env.TRADE_DEVICE_IDS = digest(peer)
+  assert.equal((await submit()).status, 403)
+  assert.equal(
+    (await worker.fetch(request('exchange/preview', { key: peer, room, command: input }), env))
+      .status,
+    403,
+  )
+  env.TRADE_DEVICE_IDS = member
+  env.TRADE_SECRET = env.PROXY_SECRET
+  assert.equal((await submit()).status, 403)
+  const snap = await readExchange(storage, env, member, 'snapshot', async () =>
+    Response.json({ ...payload(), enabled: true }),
+  )
+  assert.equal((await snap.json()).canTrade, false)
+  assert.equal((await worker.fetch(request('exchange/execute', { key, room }), env)).status, 403)
+})
+
+test('preview, execution lock, request signature, stale edits and private journal isolation', async () => {
+  const { env, data, storage, t } = await liveRoom()
+  const { tradeCommand, syncExecution } = await import('../worker/exchange.js')
+  const ticket = id()
+  const requests = []
+  const send = async (url, options) => {
+    const path = new URL(url).pathname
+    const h = options.headers
+    assert.equal(options.method, 'POST')
+    assert.equal(options.redirect, 'manual')
+    assert.equal(
+      createHmac('sha256', env.TRADE_SECRET)
+        .update([h['X-Chart-Time'], h['X-Chart-Nonce'], 'POST', path, options.body].join('\n'))
+        .digest('hex'),
+      h['X-Chart-Signature'],
+    )
+    const command = JSON.parse(options.body)
+    assert.equal(command.member, member)
+    assert.ok(!('key' in command) && !('url' in command) && !('size' in command))
+    requests.push(path)
+    return Response.json(
+      path.endsWith('preview')
+        ? { ticket, expires: Date.now() + 45000, quote: { orders: [{}] } }
+        : { accepted: true },
+    )
+  }
+  const call = (name, input) => tradeCommand(storage, env, member, name, input, send)
+  const preview = {
+    plan: t,
+    settings: { count: 10, shape: 'flat', leverage: 10 },
+    url: 'https://bad.invalid',
+    size: 10,
+  }
+  assert.equal((await call('preview', { ...preview, plan: { ...t, risk: 4 } })).status, 409)
+  assert.equal((await call('preview', preview)).status, 200)
+  assert.equal((await call('execute', { ticket: id(), plan: t })).status, 409)
+  assert.equal((await call('execute', { ticket, plan: t })).status, 200)
+  assert.equal((await call('execute', { ticket, plan: t })).status, 409)
+  assert.deepEqual(requests, ['/v1/preview', '/v1/execute'])
+  const lock = data.get('room').execution
+  const save = async (plans) =>
+    worker.fetch(
+      request('drawing-room', {
+        action: 'save',
+        key,
+        room,
+        revision: data.get('room').revision,
+        drawings: [],
+        plans,
+      }),
+      env,
+    )
+  assert.equal((await save([])).status, 409)
+  assert.equal((await save([{ ...t, stage: '폐기' }])).status, 409)
+  assert.equal((await save([{ ...t, review: '계획 유지' }])).status, 200)
+  assert.equal((await call('manage', { ticket, revision: 1, action: 'cancel' })).status, 200)
+  await syncExecution(storage, env, lock, async () => {
+    throw Error('offline')
+  })
+  assert.ok(data.get('room').execution && data.get('alarm'))
+  const mirror = (state, stage) =>
+    syncExecution(storage, env, lock, async () =>
+      Response.json({
+        state,
+        stage,
+        planId: 'btc',
+        tp: 44750,
+        sl: 50900,
+        pnl: 900.99,
+        ended: Date.now(),
+      }),
+    )
+  await mirror('active', '부분체결')
+  assert.equal(data.get('room').plans[0].stage, '부분체결')
+  assert.equal(data.get('room').plans[0].sl, 50900)
+  await mirror('done', '익절')
+  assert.equal(data.get('room').plans[0].stage, '익절')
+  assert.equal(data.get('room').plans[0].review, '계획 유지')
+  assert.equal(data.get('room').execution, undefined)
+  assert.equal(data.get('alarm'), undefined)
+  const shared = await (
+    await worker.fetch(request('drawing-room', { action: 'read', room, key: peer }), env)
+  ).text()
+  assert.ok(!shared.includes(ticket) && !shared.includes('900.99'))
+})
+test('only confirmed cancellation ends a live scenario, even after an ambiguous POST', async () => {
+  const { env, storage, data, t } = await liveRoom()
+  const { tradeCommand, syncExecution } = await import('../worker/exchange.js')
+  const ticket = id()
+  await tradeCommand(storage, env, member, 'preview', { plan: t, settings: {} }, async () =>
+    Response.json({
+      ticket,
+      expires: Date.now() + 40000,
+      quote: { orders: [{}] },
+    }),
+  )
+  const lost = await tradeCommand(storage, env, member, 'execute', { ticket, plan: t }, async () => {
+    throw Error()
+  })
+  assert.equal(lost.status, 503)
+  const lock = data.get('room').execution
+  assert.ok(lock)
+  await syncExecution(storage, env, lock, async () =>
+    Response.json({ state: 'unused', expires: Date.now() + 1000 }),
+  )
+  assert.ok(data.get('room').execution)
+  await syncExecution(storage, env, lock, async () =>
+    Response.json({
+      state: 'done',
+      planId: 'btc',
+      stage: '폐기',
+      exit: 43656,
+      tp: 44750,
+      sl: 51200,
+      ended: Date.now(),
+    }),
+  )
+  assert.equal(data.get('room').records[0].cause, '폐기선 도달')
+  assert.equal(data.get('room').plans[0].stage, '폐기')
+  assert.equal(data.get('room').execution, undefined)
 })

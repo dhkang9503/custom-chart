@@ -1,7 +1,8 @@
-"""Read-only Gate v4 adapter. All output quantities are BTC, times are UTC ms."""
+"""Gate v4 adapter. All output quantities are BTC, times are UTC ms."""
 import asyncio
 import hashlib
 import hmac
+import json
 import math
 import time
 from decimal import Decimal
@@ -51,19 +52,27 @@ class Gate:
         self.streaming = False
 
     async def get(self, endpoint, **params):
+        return await self.request("GET", endpoint, **params)
+
+    async def request(self, method, endpoint, body=None, **params):
         path, query = PREFIX + endpoint, urlencode(params)
+        payload = b"" if body is None else json.dumps(body, separators=(",", ":"), allow_nan=False).encode()
         stamp = str(int(time.time()))
-        message = "\n".join(("GET", path, query, hashlib.sha512(b"").hexdigest(), stamp))
+        message = "\n".join((method, path, query, hashlib.sha512(payload).hexdigest(), stamp))
         headers = {"KEY": self.key, "Timestamp": stamp, "SIGN": sign(self.secret, message),
                    "X-Gate-Size-Decimal": "1"}
         url = REST + path + ("?" + query if query else "")
-        async with self.session.get(url, headers=headers, allow_redirects=False) as response:
+        if method != "GET":
+            headers["Content-Type"] = "application/json"
+            headers["x-gate-exptime"] = str(int(time.time() * 1000) + 5000)
+        async with self.session.request(method, url, data=payload or None, headers=headers,
+                                        allow_redirects=False) as response:
             if response.status == 404 and endpoint == "positions/" + CONTRACT:
                 if (await response.json()).get("label") == "POSITION_NOT_FOUND":
                     return {"contract": CONTRACT, "size": 0}
-            if response.status != 200:
+            if response.status not in (200, 201, 202, 204):
                 raise RuntimeError(f"Gate HTTP {response.status}")
-            return await response.json()
+            return await response.json() if response.status != 204 else {}
 
     async def pages(self, endpoint, **params):
         items = []
@@ -141,13 +150,13 @@ class Gate:
         if item["contract"] != CONTRACT:
             raise ValueError("Unexpected order contract")
         trigger = raw.get("trigger")
-        size = number(item["size"])
+        size = number(item.get("amount") or item.get("size", 0))
         auto = item.get("auto_size") or ""
         kind = raw.get("order_type") or ""
         closing = item.get("close") or item.get("is_close") or auto or "close-" in kind
         reduce = bool(closing or item.get("reduce_only") or item.get("is_reduce_only"))
         side = "BUY" if size > 0 else "SELL" if size < 0 else None
-        if not side and closing:
+        if closing and (not side or "close-" in kind):
             if auto or "close-" in kind:
                 side = "SELL" if "long" in auto + kind else "BUY" if "short" in auto + kind else None
             elif position:
@@ -156,14 +165,18 @@ class Gate:
         remaining = quantity if trigger else self.btc(item["left"])
         if remaining > quantity:
             raise ValueError("Unexpected remaining size")
+        parent = str(raw.get("me_order_id") or "")
+        if parent == "0":
+            parent = ""
         rule = int(trigger["rule"]) if trigger else None
         purpose = "TRIGGER" if trigger else "REDUCE" if reduce else "LIMIT"
         if trigger and reduce and side and rule in (1, 2) and int(trigger.get("strategy_type", 0)) == 0:
             purpose = "TP" if (rule == 1) == (side == "SELL") else "SL"
         return {
             "id": ("trigger:" if trigger else "") + oid(raw["id"]),
+            "tag": str(item.get("text", "")), "parentId": parent,
             "side": side, "kind": purpose, "reduceOnly": reduce,
-            "closeAll": bool(closing and size == 0),
+            "closeAll": bool(closing and size == 0 and not parent),
             "price": number(item["price"]), "triggerPrice": number(trigger["price"]) if trigger else None,
             "triggerRule": rule, "quantity": quantity, "remainingQuantity": remaining,
             "filledQuantity": round(quantity - remaining, 12), "at": ms(raw["create_time"]),
@@ -183,7 +196,7 @@ class Gate:
         long, short = optional(c.get("long_price")), optional(c.get("short_price"))
         return {
             "id": f'{c["time"]}:{side}:{c.get("first_open_time", 0)}',
-            "at": ms(c["time"]), "side": side, "pnl": number(c["pnl"]),
+            "at": ms(c["time"]), "openedAt": ms(c.get("first_open_time") or 0), "side": side, "pnl": number(c["pnl"]),
             "fee": optional(c.get("pnl_fee")), "funding": optional(c.get("pnl_fund")),
             "entryPrice": long if side == "LONG" else short,
             "exitPrice": short if side == "LONG" else long,
@@ -215,8 +228,10 @@ class Gate:
             "orderMargin": number(acct["order_margin"]),
         }
         completed = [{"id": oid(o["id"]), "at": ms(o["finish_time"]),
-                      "created": ms(o["create_time"]), "result": o["finish_as"]}
-                     for o in finished if o.get("finish_as") in ("cancelled", "filled")]
+                      "created": ms(o["create_time"]), "result": o.get("finish_as"),
+                      "tag": str(o.get("text", "")), "filled": self.btc(
+                          abs(Decimal(str(o.get("size", 0)))) - abs(Decimal(str(o.get("left", 0)))))}
+                     for o in finished if o.get("status") != "open" and o.get("finish_time")]
         return ({"account": account, "position": pos,
                  "orders": [self.order(o, pos) for o in orders + triggers if o.get("status") == "open"],
                  "syncedAt": now * 1000},

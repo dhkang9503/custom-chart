@@ -1,4 +1,4 @@
-import { exchange, notify, readExchange } from './exchange.js'
+import { exchange, notify, readExchange, tradeCommand, syncExecution, unchanged } from './exchange.js'
 import { ROOM_CAPACITY } from '../src/roomLimits.ts'
 import { onRequest } from '../functions/api/workspace.js'
 import { validDrawings } from './validation.js'
@@ -67,6 +67,7 @@ export class DrawingRoom {
   }
   async alarm() {
     const snapshot = await this.storage.get('room')
+    if (snapshot?.execution) return syncExecution(this.storage, this.env, snapshot.execution)
     const trade = activeTrade(snapshot?.plans ?? [])
     if (!trade) return
     const prior = snapshot.records?.find((r) => r.id === trade.id)
@@ -76,6 +77,7 @@ export class DrawingRoom {
     // drawings from any client. Re-read inside the write transaction.
     await this.storage.transaction(async (tx) => {
       const room = await tx.get('room')
+      if (room?.execution) return
       const current = activeTrade(room?.plans ?? [])
       if (!current) return
       const record = room.records?.find((r) => r.id === current.id)
@@ -101,11 +103,23 @@ export class DrawingRoom {
     const path = new URL(request.url).pathname
     if (path === '/notify') return notify(this.storage, await request.json())
     if (path === '/exchange') {
-      const { key, resource } = await request.json()
+      const { key, resource, command } = await request.json()
+      if (command !== undefined)
+        return tradeCommand(this.storage, this.env, await digest(key), resource, command)
       return readExchange(this.storage, this.env, await digest(key), resource)
     }
-    const { action, key, ticket, revision, drawings, plans, checkMarket, monitor, backfill, expectedCount } =
-      await request.json()
+    const {
+      action,
+      key,
+      ticket,
+      revision,
+      drawings,
+      plans,
+      checkMarket,
+      monitor,
+      backfill,
+      expectedCount,
+    } = await request.json()
     const member = await digest(key)
     if (action === 'probe' || (action === 'read' && checkMarket === true)) {
       const room = await this.storage.get('room')
@@ -149,7 +163,12 @@ export class DrawingRoom {
           status,
         )
       if (action === 'join' && !r.members.includes(member)) {
-        if (!invite || r.members.length >= ROOM_CAPACITY || r.invite !== invite || !(now < r.deadline))
+        if (
+          !invite ||
+          r.members.length >= ROOM_CAPACITY ||
+          r.invite !== invite ||
+          !(now < r.deadline)
+        )
           return denied()
         r.members.push(member)
         delete r.invite
@@ -166,6 +185,7 @@ export class DrawingRoom {
       }
       switch (action) {
         case 'backfill': {
+          if (r.execution) return snapshot()
           if (revision !== r.revision) return snapshot(409)
           const t = activeTrade(r.plans ?? [])
           const prior = t && r.records?.find((v) => v.id === t.id)
@@ -191,7 +211,8 @@ export class DrawingRoom {
         case 'create':
           return snapshot()
         case 'invite':
-          if (r.members.length >= ROOM_CAPACITY || !invite || r.members.includes(invite)) return denied()
+          if (r.members.length >= ROOM_CAPACITY || !invite || r.members.includes(invite))
+            return denied()
           r.invite = invite
           r.deadline = now + 86400000
           break
@@ -200,6 +221,7 @@ export class DrawingRoom {
           delete r.deadline
           break
         case 'unlink':
+          if (r.execution) return snapshot(409)
           // An older tab cannot confirm removing a third member it hasn't seen.
           if (r.members.length !== (expectedCount ?? 2)) return snapshot(409)
           r.members = [member]
@@ -208,6 +230,8 @@ export class DrawingRoom {
           break
         case 'save':
           if (revision !== r.revision) return snapshot(409)
+          if (r.execution && plans && !unchanged(activeTrade(r.plans), activeTrade(plans)))
+            return snapshot(409)
           r.revision++
           r.drawings = drawings
           // Older tabs saving only drawings must leave all plans intact.
@@ -217,11 +241,7 @@ export class DrawingRoom {
             r.records = syncRecords(r.plans ?? [], plans, r.records ?? [], now)
             if (trade) {
               const record = r.records.find((v) => v.id === trade.id)
-              if (
-                !prev ||
-                JSON.stringify(trade) !== JSON.stringify(prev) ||
-                !(await tx.getAlarm())
-              ) {
+              if (!prev || JSON.stringify(trade) !== JSON.stringify(prev) || !(await tx.getAlarm())) {
                 await tx.setAlarm(nextCheck(record, now))
               }
             } else if (prev) await tx.deleteAlarm()

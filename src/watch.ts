@@ -13,7 +13,8 @@ export type Observation = {
   touched?: number
   ended?: number
   exit?: number
-  cause?: '폐기선 도달' | '기한 만료' | '수동 종료'
+  executing?: boolean
+  cause?: '폐기선 도달' | '기한 만료' | '수동 종료' | 'Gate 종료'
   failure?: string
   nextId?: number
   until?: number
@@ -188,7 +189,7 @@ async function replay(t: Trade, r: Observation, end: number, read: Reader) {
   r.until = end
 }
 async function advance(t: Trade, r: Observation, now: number, read: Reader) {
-  if (closed(t) || r.ended) return
+  if (closed(t) || r.ended || r.executing) return
   const end = floor(now - 3000)
   if (r.until) await replay(t, r, r.until, read)
   else if (r.cursor < end) {

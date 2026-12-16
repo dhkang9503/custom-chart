@@ -3,6 +3,8 @@ import { Eye, EyeOff, RefreshCw } from 'lucide-react'
 import { getMember } from './room.ts'
 import { kst, type Trade } from './scenario.ts'
 import { actions, comparePlan, type ExchangeSnapshot } from './exchange.ts'
+import { OrderPanel, JournalRow } from './OrderPanel.tsx'
+import { orderPlan } from './exchange.ts'
 import './exchange.css'
 
 const usd = (x: number | null) =>
@@ -50,6 +52,7 @@ export function useExchange(enabled: boolean) {
           delay = 120000
         } else if (res.ok && data.fresh && data.account && Array.isArray(data.events)) {
           setState({ status: 'ready', data })
+          if (data.trading?.active) delay = 3000
         } else throw Error()
       } catch {
         if (active && request === controller) {
@@ -94,7 +97,7 @@ export function useExchange(enabled: boolean) {
 }
 export type ExchangeView = ReturnType<typeof useExchange>
 
-export function ExchangePanel({ view, trade }: { view: ExchangeView; trade?: Trade }) {
+export function ExchangePanel({ view, trade: saved }: { view: ExchangeView; trade?: Trade }) {
   const data = view.data
   if (!data)
     return (
@@ -106,6 +109,8 @@ export function ExchangePanel({ view, trade }: { view: ExchangeView; trade?: Tra
       </div>
     )
   const { account, position, orders, fills, history, events } = data
+  const run = data.trading?.active
+  const trade = run && saved && run.plan.id === saved.id ? { ...saved, ...run.plan } : saved
   const c = trade && comparePlan(data, trade)
   const stop =
     position &&
@@ -116,8 +121,8 @@ export function ExchangePanel({ view, trade }: { view: ExchangeView; trade?: Tra
         <div>
           <strong>Gate · BTCUSDT</strong>
           <small>
-            읽기 전용 · {data.streaming ? '실시간 + 주기 조회' : '주기 조회'} ·{' '}
-            {time(data.syncedAt)} KST
+            {data.canTrade ? '실주문 가능' : '읽기 전용'} ·{' '}
+            {data.streaming ? '실시간 + 주기 조회' : '주기 조회'} · {time(data.syncedAt)} KST
           </small>
         </div>
         <button onClick={view.reload} aria-label="Gate 새로고침">
@@ -138,6 +143,16 @@ export function ExchangePanel({ view, trade }: { view: ExchangeView; trade?: Tra
           {usd(account.orderMargin)}
         </small>
       </div>
+      <OrderPanel
+        data={data}
+        trade={trade}
+        reload={view.reload}
+        key={JSON.stringify(
+          data.trading?.active
+            ? [data.trading.active.ticket, data.trading.active.revision]
+            : trade && orderPlan(trade),
+        )}
+      />
       <div className="ex-card">
         {position ? (
           <>
@@ -216,16 +231,20 @@ export function ExchangePanel({ view, trade }: { view: ExchangeView; trade?: Tra
           )}
         </div>
       )}
+      {!!data.trading?.journal.length && (
+        <details className="ex-list">
+          <summary>시나리오 매매일지 · {data.trading.journal.length}</summary>
+          {data.trading.journal.map((item) => (
+            <JournalRow key={item.ticket} item={item} />
+          ))}
+        </details>
+      )}
       <details className="ex-list" open>
         <summary>활성 주문 · {orders.length}</summary>
         {orders.map((o) => (
           <div className="ex-row" key={o.id}>
             <span>
-              {
-                { TP: '익절', SL: '손절', REDUCE: '감축', TRIGGER: '조건부', LIMIT: '지정가' }[
-                  o.kind
-                ]
-              }{' '}
+              {{ TP: '익절', SL: '손절', REDUCE: '감축', TRIGGER: '조건부', LIMIT: '지정가' }[o.kind]}{' '}
               {o.side === 'BUY' ? '매수' : o.side === 'SELL' ? '매도' : ''}{' '}
               <b>{usd(o.triggerPrice ?? o.price)}</b>
               {o.filledQuantity > 0 && <small>체결 {qty(o.filledQuantity)} BTC</small>}
@@ -277,10 +296,7 @@ export function ExchangePanel({ view, trade }: { view: ExchangeView; trade?: Tra
           </div>
         ))}
       </details>
-      <small>
-        Gate 선물 계좌 기준 · 차트 시세는 Binance예요. 주문과 시나리오 상태를 자동으로 변경하지
-        않아요.
-      </small>
+      <small>차트와 미체결 폐기선은 Binance, 실주문과 익절·손절은 Gate 기준이에요.</small>
     </div>
   )
 }

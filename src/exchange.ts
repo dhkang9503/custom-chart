@@ -53,6 +53,8 @@ export const actions = {
 }
 export type ExchangeEvent = { id: string; at: number; type: keyof typeof actions }
 export type ExchangeSnapshot = {
+  canTrade?: boolean
+  trading?: { active: Run | null; journal: RecordEntry[] }
   account: {
     balance: number
     available: number
@@ -106,4 +108,53 @@ export function comparePlan(data: ExchangeSnapshot, trade: Trade) {
     allLoss,
     limit,
   }
+}
+
+// Only these fields may affect a live order. Notes and chart drawings remain editable.
+export function orderPlan(t: Trade) {
+  const { id, side, low, high, tp, sl, risk, cancel, trigger, stage } = t
+  return { id, side, low, high, tp, sl, risk, cancel, trigger, stage }
+}
+
+export type GridSettings = { count: number; leverage: number; shape: 'flat' | 'up' | 'down' }
+export type Quote = {
+  orders: { price: string; size: string; quantity: number }[]
+  quantity: number
+  average: number
+  margin: number
+  loss: number
+  profit: number
+  equity: number
+  riskLimit: number
+  marginLimit: number
+  mode: 'CROSS' | 'ISOLATED'
+  previousLeverage: number
+  feeBps: number
+  slipBps: number
+}
+export type Run = {
+  stage: string
+  pendingClose?: string
+  ticket: string
+  revision: number
+  plan: ReturnType<typeof orderPlan>
+  settings: GridSettings
+  quote: Quote
+  open: string[]
+  held: number
+  protected: boolean
+  warning?: string
+  stopping?: string
+  failed: number[]
+}
+export type RecordEntry = {
+  ticket: string
+  planId: string
+  ended: number
+  cause: string
+  stage: string
+  average: number
+  loss: number
+  profit: number
+  result?: History
 }

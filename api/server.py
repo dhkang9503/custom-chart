@@ -1,4 +1,4 @@
-"""Local-only HTTP service behind an HTTPS reverse proxy. No trading endpoints."""
+"""Local-only HTTP service behind an HTTPS reverse proxy. Writes are opt-in and use a separate signing key."""
 import asyncio
 import hashlib
 import hmac
@@ -16,6 +16,8 @@ from aiohttp import ClientSession, ClientTimeout, web
 
 from gate import Gate
 from ledger import Ledger
+from trading import Trading
+from sizing import Refused, require
 
 EVENTS = "/api/exchange/events"
 RESOURCES = ("health", "account", "positions", "orders", "fills", "history", "snapshot")
@@ -40,11 +42,14 @@ def settings():
         raise ValueError("Expected HTTPS chart origin")
     if len(config["PROXY_SECRET"]) < 32 or not config["GATE_API_KEY"] or not config["GATE_API_SECRET"]:
         raise ValueError("Incomplete credentials")
-    return config["GATE_API_KEY"], config["GATE_API_SECRET"], config["PROXY_SECRET"], origin
+    write = config.get("TRADE_SECRET") if config.get("TRADING_ENABLED") == "1" else None
+    if write is not None and (len(write) < 32 or write == config["PROXY_SECRET"]):
+        raise ValueError("Invalid trading secret")
+    return config["GATE_API_KEY"], config["GATE_API_SECRET"], config["PROXY_SECRET"], origin, write
 
 
 class Service:
-    def __init__(self, ledger, secret, origin):
+    def __init__(self, ledger, secret, origin, write=None):
         self.ledger = ledger
         self.secret = secret
         self.origin = origin
@@ -52,27 +57,36 @@ class Service:
         self.healthy = False
         self.gate = None
         self.wake = asyncio.Event()
+        self.lock = asyncio.Lock()
+        self.write = write
+        self.trading = Trading(self)
+
+    async def refresh(self):
+        since = (self.ledger.snapshot or {}).get("syncedAt", 0) // 1000
+        data = await self.gate.read(since, int(time.time()))
+        self.ledger.commit(*data)
+        self.healthy = True
+        # Keep protecting an in-flight run even if new commands have been disabled.
+        await self.trading.reconcile()
 
     async def synchronize(self):
         backoff = 2
         while True:
             self.wake.clear()
             try:
-                since = (self.ledger.snapshot or {}).get("syncedAt", 0) // 1000
-                data = await self.gate.read(since, int(time.time()))
-                self.ledger.commit(*data)
-                self.healthy = True
+                async with self.lock:
+                    await self.refresh()
                 backoff = 2
             except Exception as e:
                 self.healthy = False
                 reason = str(e) if type(e) is RuntimeError and re.fullmatch(r"Gate HTTP \d+", str(e)) else type(e).__name__
                 logging.warning("Exchange sync failed (%s)", reason)
                 await asyncio.sleep(backoff)
-                backoff = min(60, backoff * 2)
+                backoff = min(5 if self.trading.active else 60, backoff * 2)
                 continue
-            await asyncio.sleep(2)
+            await asyncio.sleep(0.5 if self.trading.active else 2)
             try:
-                await asyncio.wait_for(self.wake.wait(), 13)
+                await asyncio.wait_for(self.wake.wait(), 2 if self.trading.active else 13)
             except asyncio.TimeoutError:
                 pass
 
@@ -103,18 +117,51 @@ class Service:
                 await asyncio.sleep(delay)
                 delay = min(120, delay * 2)
 
-    def authenticated(self, req):
+    def authenticated(self, req, body=""):
         stamp, nonce, mac = (req.headers.get("X-Chart-" + k, "") for k in ("Time","Nonce","Signature"))
         now = int(time.time())
         if not (re.fullmatch("[0-9]{10}", stamp) and abs(now - int(stamp)) <= 60 and
                 re.fullmatch("[a-f0-9]{32}", nonce) and re.fullmatch("[a-f0-9]{64}", mac)):
             return False
-        wanted = signature(self.secret, stamp, nonce, req.method, req.raw_path)
+        wanted = signature(self.write if body else self.secret, stamp, nonce, req.method, req.raw_path, body)
         if not hmac.compare_digest(mac, wanted) or nonce in self.nonces:
             return False
         self.nonces = {n: t for n, t in self.nonces.items() if t >= now - 60}
         self.nonces[nonce] = int(stamp)
         return True
+
+    async def command(self, req):
+        def reply(data, status=200):
+            return web.json_response(data, status=status, headers={"Cache-Control": "private, no-store"})
+        body = await req.text()
+        if not self.write or not body or req.query_string or not self.authenticated(req, body):
+            return reply({"error": "denied"}, 403)
+        name = req.path.split("/")[-1]
+        try:
+            args = json.loads(body)
+            require(isinstance(args, dict) and re.fullmatch("[a-f0-9]{64}", args["member"]))
+            if name != "preview":
+                require(re.fullmatch("[a-f0-9]{32}", args["ticket"]))
+            async with self.lock:
+                if name == "manage":
+                    await self.refresh()
+                    result = await self.trading.manage(args)
+                else:
+                    require(self.healthy and time.time()*1000-self.ledger.snapshot["syncedAt"] < 45000,
+                            "stale")
+                    result = await (self.trading.preview(args) if name == "preview"
+                                    else self.trading.execute(args))
+            return reply(result)
+        except Refused as e:
+            return reply({"error": str(e)}, 409)
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            return reply({"error": "invalid"}, 400)
+        except Exception as e:
+            logging.warning("Trading request requires reconciliation (%s)", type(e).__name__)
+            return reply({"error": "uncertain"}, 503)
+        finally:
+            if name != "preview":
+                self.wake.set()
 
     async def read(self, req):
         def reply(data, status=200):
@@ -127,6 +174,12 @@ class Service:
             return reply({"ready": fresh}, 200 if fresh else 503)
         if not self.authenticated(req):
             return reply({"error": "denied"}, 403)
+        if req.path == "/v1/lifecycle":
+            ticket = req.query.get("ticket", "")
+            if not re.fullmatch("[a-f0-9]{32}", ticket):
+                return reply({"error": "invalid"}, 400)
+            async with self.lock:
+                return reply(self.trading.lifecycle(ticket))
         if req.query_string not in ("", "symbol=BTCUSDT"):
             return reply({"error": "unsupported"}, 400)
         name = req.path.split("/")[-1]
@@ -138,7 +191,8 @@ class Service:
         if not fresh:
             return reply({**info, "error": "stale"}, 503)
         if name == "snapshot":
-            return reply({**snap, **info, "fills": self.ledger.recent("fills", 100),
+            return reply({**snap, **info, "trading": self.trading.summary(), "enabled": bool(self.write),
+                          "fills": self.ledger.recent("fills", 100),
                           "history": self.ledger.recent("history", 20)})
         if name in ("fills", "history"):
             value = self.ledger.recent(name, 500)
@@ -150,9 +204,11 @@ class Service:
 
 
 def application(service, keys=None):
-    app = web.Application(client_max_size=1024)
+    app = web.Application(client_max_size=4096)
     app.router.add_get("/readyz", service.read, allow_head=False)
-    for name in RESOURCES:
+    for name in ("preview", "execute", "manage"):
+        app.router.add_post("/v1/" + name, service.command)
+    for name in (*RESOURCES, "lifecycle"):
         app.router.add_get("/v1/" + name, service.read, allow_head=False)
 
     async def run(_app):
@@ -174,9 +230,9 @@ def application(service, keys=None):
 
 if __name__ == "__main__":
     os.umask(0o077)
-    key, secret, proxy, chart = settings()
+    key, secret, proxy, chart, write = settings()
     state = Path.home() / ".local/state/chart-api"
     state.mkdir(parents=True, exist_ok=True)
     ledger = Ledger(state / (hashlib.sha256(key.encode()).hexdigest() + ".sqlite"))
-    web.run_app(application(Service(ledger, proxy, chart), (key, secret)),
+    web.run_app(application(Service(ledger, proxy, chart, write), (key, secret)),
                 host="127.0.0.1", port=8789, access_log=None)

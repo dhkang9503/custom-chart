@@ -44,7 +44,7 @@ class Ledger:
                             (uid, at, json.dumps(data)))
 
         with self.db:
-            for category, rows in [("fills", fills), ("history", history)]:
+            for category, rows in [("fills", fills), ("history", history), ("completed", completed)]:
                 for item in rows:
                     self.db.execute("INSERT OR REPLACE INTO journal VALUES(?,?,?,?)",
                                     (category, item["id"], item["at"], json.dumps(item)))
@@ -56,6 +56,8 @@ class Ledger:
             # Disappearing from the book alone is not evidence of a fill.
             for order in completed:
                 emit("ORDER_CREATED", order["id"], order["created"])
+                if order["result"] not in ("cancelled", "filled"):
+                    continue
                 kind = "ORDER_CANCELLED" if order["result"] == "cancelled" else "FILLED"
                 emit(kind, order["id"], order["at"])
             for close in history:

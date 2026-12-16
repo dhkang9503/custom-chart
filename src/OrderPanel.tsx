@@ -1,0 +1,517 @@
+import { useEffect, useRef, useState } from 'react'
+import { getMember } from './room.ts'
+import { kst, type Trade } from './scenario.ts'
+import {
+  orderPlan,
+  type ExchangeSnapshot,
+  type GridSettings,
+  type Quote,
+  type Run,
+  type RecordEntry,
+} from './exchange.ts'
+
+const n = (x: number | string | null) =>
+  x == null ? '—' : Number(x).toLocaleString('en-US', { maximumFractionDigits: 8 })
+const money = (x: number | null) =>
+  x == null ? '—' : x.toLocaleString('en-US', { maximumFractionDigits: 3 })
+const side = (x: string) => (x === 'LONG' ? '롱' : '숏')
+const reasons: Record<string, string> = {
+  denied: '주문 권한이 없어요.',
+  stale: '계획이나 계좌 상태가 바뀌었어요. 동기화 후 다시 확인해 주세요.',
+  invalid: '주문 설정과 가격을 확인해 주세요.',
+  expired: '이미 미체결 폐기선에 도달했어요.',
+  tick: '호가 단위가 맞지 않거나 분할 가격이 겹쳐요.',
+  risk: '시드 리스크는 최대 3%예요. 손절 폭은 최초 계획보다 넓힐 수 없어요.',
+  deviation: '매집 구간이 Gate 지정가 허용 범위를 벗어났어요.',
+  busy: '기존 BTC 포지션 또는 주문이 있어 새로 실행할 수 없어요.',
+  leverage: 'Gate에서 적용 가능한 레버리지를 확인해 주세요.',
+  contract: '계약 정보를 확인할 수 없어요.',
+  minimum: '최소 주문 수량 미달이에요. 분할 수나 정리 비율을 조절해 주세요.',
+  balance: '주문 가능 잔고가 부족해요.',
+  marketable: '현재 시세에서 즉시 체결되거나 발동할 가격이에요.',
+  market: 'Binance 폐기선 확인이 지연되고 있어요. Gate에서 주문을 확인해 주세요.',
+  mixed: '시나리오 체결량과 실제 포지션이 달라요. Gate에서 확인해 주세요.',
+  protection: '보호 주문 확인 필요 · Gate에서 손절가와 수량을 즉시 확인하세요.',
+  settling: 'Gate 종료 내역을 대조하고 있어요.',
+  uncertain: '처리 결과 확인 중 · 재주문하지 말고 Gate 주문과 체결을 확인하세요.',
+  unavailable: '서버에 연결할 수 없어요. 잠시 후 다시 확인해 주세요.',
+  partial: '일부 주문이 거절되어 남은 진입 주문을 취소하고 있어요.',
+  cancelFirst: '남은 진입 주문을 먼저 취소해 주세요.',
+}
+type Preview = { ticket: string; expires: number; quote: Quote }
+type Intent = { name: string; body: Record<string, unknown>; label: string; detail: string }
+const when = (x: number) => kst(x).replace('T', ' ') + ' KST'
+
+export function JournalRow({ item }: { item: RecordEntry }) {
+  const r = item.result
+  return (
+    <div className="ex-record">
+      <div className="ex-row">
+        <strong>{r ? 'Gate · ' + item.stage : item.cause}</strong>
+        {r && <b className={r.pnl >= 0 ? 'green' : 'red'}>{money(r.pnl)} USDT</b>}
+      </div>
+      {r && (
+        <>
+          <small>
+            평단 {money(r.entryPrice)} → 종료 {money(r.exitPrice)} · {n(r.quantity)} BTC
+          </small>
+          <small>
+            수수료 {n(r.fee)} · 펀딩 {n(r.funding)} USDT
+          </small>
+          <small>
+            최초 전량 체결 예상 · 익절 {money(item.profit)} / 손절 −{money(item.loss)} USDT
+          </small>
+        </>
+      )}
+      <small>{when(item.ended)}</small>
+    </div>
+  )
+}
+
+function Grid({
+  trade,
+  preview,
+  settings,
+  change,
+  request,
+  busy,
+  confirm,
+}: {
+  trade: Trade
+  preview?: Preview
+  settings: GridSettings
+  change: (s: GridSettings) => void
+  request: () => void
+  busy: boolean
+  confirm: (i: Intent) => void
+}) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    if (!preview) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [preview])
+  const q = preview?.quote
+  const left = preview ? Math.max(0, Math.ceil((preview.expires - now) / 1000)) : 0
+  return (
+    <>
+      <div className="ex-row">
+        <strong>분할 진입 · {side(trade.side)}</strong>
+        <span>리스크 {trade.risk}%</span>
+      </div>
+      <div className="ex-row">
+        <b>
+          {n(trade.low)} – {n(trade.high)}
+        </b>
+        <span>USDT</span>
+      </div>
+      <div className="ex-row">
+        <span className="green">익절 {n(trade.tp)}</span>
+        <span className="red">손절 {n(trade.sl)}</span>
+      </div>
+      <small>
+        {trade.cancel
+          ? '미체결 폐기 · Binance ' + n(trade.cancel) + ' ' + trade.trigger
+          : '미체결 폐기선 없음'}
+        {trade.deadline ? ' · 재검토 ' + when(trade.deadline) : ''}
+      </small>
+      <fieldset disabled={busy} className="ex-fields">
+        <label>
+          레버리지
+          <input
+            inputMode="numeric"
+            type="number"
+            min="1"
+            value={settings.leverage || ''}
+            onChange={(e) => change({ ...settings, leverage: +e.target.value })}
+          />
+        </label>
+        <label>
+          분할 수
+          <input
+            inputMode="numeric"
+            type="number"
+            min="1"
+            max="100"
+            value={settings.count || ''}
+            onChange={(e) => change({ ...settings, count: +e.target.value })}
+          />
+        </label>
+        <label>
+          수량 배분
+          <select
+            value={settings.shape}
+            onChange={(e) => change({ ...settings, shape: e.target.value as GridSettings['shape'] })}
+          >
+            <option value="flat">균등</option>
+            <option value="up">증가</option>
+            <option value="down">감소</option>
+          </select>
+        </label>
+      </fieldset>
+      <small>매집 초입부터 안쪽 순서 · 증거금은 순자산의 최대 20%</small>
+      <button disabled={busy} className="ex-wide" onClick={request}>
+        {preview ? '다시 계산' : '주문 미리보기'}
+      </button>
+      {preview && q && (
+        <>
+          <div className="ex-row">
+            <strong>전량 체결 예상</strong>
+            <span>
+              {q.mode === 'CROSS' ? '교차' : '격리'}{' '}
+              {q.previousLeverage !== settings.leverage ? q.previousLeverage + '× → ' : ''}
+              {settings.leverage}×
+            </span>
+          </div>
+          <div className="ex-row">
+            <span>예상 평단</span>
+            <b>{n(q.average)}</b>
+          </div>
+          <div className="ex-row">
+            <span>총 수량</span>
+            <b>{n(q.quantity)} BTC</b>
+          </div>
+          <div className="ex-row">
+            <span>증거금 / 한도</span>
+            <b>
+              {money(q.margin)} / {money(q.marginLimit)}
+            </b>
+          </div>
+          <div className="ex-row">
+            <span>예상 익절</span>
+            <b className="green">{money(q.profit)} USDT</b>
+          </div>
+          <div className="ex-row">
+            <span>예상 손실 / 한도</span>
+            <b className="red">
+              {money(q.loss)} / {money(q.riskLimit)}
+            </b>
+          </div>
+          <small>
+            편도 수수료 {n(q.feeBps / 100)}% · 청산 슬리피지 {n(q.slipBps / 100)}% 가정. 펀딩 제외.
+            급변 시 손실이 한도를 넘을 수 있어요.
+          </small>
+          <div className="ex-ladder" tabIndex={0} aria-label="지정가 주문 목록">
+            <table>
+              <thead>
+                <tr>
+                  <th>순서</th>
+                  <th>지정가</th>
+                  <th>수량 BTC</th>
+                </tr>
+              </thead>
+              <tbody>
+                {q.orders.map((o, i) => (
+                  <tr key={i}>
+                    <td>{i + 1}</td>
+                    <td>{n(o.price)}</td>
+                    <td>{n(o.quantity)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button
+            disabled={!left || busy}
+            className="ex-wide ex-live"
+            onClick={() =>
+              confirm({
+                name: 'execute',
+                body: { ticket: preview.ticket, plan: orderPlan(trade) },
+                label: '실주문 확정',
+                detail:
+                  'Gate BTCUSDT ' +
+                  side(trade.side) +
+                  ' ' +
+                  q.orders.length +
+                  '건 · ' +
+                  n(q.quantity) +
+                  ' BTC · ' +
+                  settings.leverage +
+                  '×' +
+                  (q.previousLeverage !== settings.leverage ? '로 배율 변경' : '') +
+                  ' · 익절 ' +
+                  n(trade.tp) +
+                  ' / 손절 ' +
+                  n(trade.sl),
+              })
+            }
+          >
+            {left ? '실주문 검토 · ' + left + '초' : '만료 · 다시 계산하세요'}
+          </button>
+        </>
+      )}
+    </>
+  )
+}
+
+function Manage({
+  run,
+  data,
+  confirm,
+  busy,
+}: {
+  run: Run
+  data: ExchangeSnapshot
+  confirm: (i: Intent) => void
+  busy: boolean
+}) {
+  const [tp, setTp] = useState(String(run.plan.tp))
+  const [sl, setSl] = useState(String(run.plan.sl))
+  const [pct, setPct] = useState('50')
+  const ask = (action: string, label: string, detail: string, extra = {}) =>
+    confirm({
+      name: 'manage',
+      label,
+      detail,
+      body: { ticket: run.ticket, revision: run.revision, action, ...extra },
+    })
+  const open = run.open.length
+  const held = run.held
+  return (
+    <>
+      <div className="ex-row">
+        <strong>실주문 · {side(run.plan.side)}</strong>
+        <b>{run.stage}</b>
+      </div>
+      <div className="ex-row">
+        <span>보유 {n(held)} BTC</span>
+        <span>진입 대기 {open}건</span>
+      </div>
+      <div className="ex-row">
+        <span>익절 {n(run.plan.tp)}</span>
+        <span>손절 {n(run.plan.sl)}</span>
+      </div>
+      <small>
+        전량 체결 예상 · 평단 {money(run.quote.average)} · 최초 손절 −{money(run.quote.loss)} USDT
+      </small>
+      {!!held && <small>{run.protected ? '익절·손절 수량 확인됨' : '보호 주문 확인 중'}</small>}
+      {run.warning && (
+        <p className="sc-warn" role="alert">
+          {reasons[run.warning]} {run.failed.length ? '거절 순번 ' + run.failed.join(', ') : ''}
+        </p>
+      )}
+      <fieldset disabled={busy}>
+        {data.orders
+          .filter((o) => run.open.includes(o.id))
+          .map((o) => (
+            <div className="ex-row" key={o.id}>
+              <span>
+                {n(o.price)} · {n(o.remainingQuantity)} BTC
+              </span>
+              <button
+                onClick={() =>
+                  ask(
+                    'cancel',
+                    '지정가 취소',
+                    n(o.price) + ' USDT · 미체결 ' + n(o.remainingQuantity) + ' BTC',
+                    { id: o.id },
+                  )
+                }
+              >
+                취소
+              </button>
+            </div>
+          ))}
+        {!!open && (
+          <button
+            className="ex-wide"
+            onClick={() =>
+              ask(
+                'cancel',
+                '진입 주문 일괄 취소',
+                '미체결 ' + open + '건만 취소합니다. 보유분과 보호 주문은 유지됩니다.',
+              )
+            }
+          >
+            진입 주문 일괄 취소
+          </button>
+        )}
+        {!held && (!!open || run.warning === 'uncertain') && (
+          <button
+            className="ex-wide"
+            onClick={() =>
+              ask(
+                'reset',
+                '주문 재설정',
+                '기존 미체결분을 취소하고 대기로 돌립니다. 설정을 변경한 후 새 미리보기가 필요합니다.',
+              )
+            }
+          >
+            주문 재설정
+          </button>
+        )}
+        {!!held &&
+          (open ? (
+            <small>정리 또는 익절·손절 변경 전에 미체결 진입 주문을 취소하세요.</small>
+          ) : (
+            <>
+              <div className="ex-fields">
+                <label>
+                  익절가
+                  <input inputMode="decimal" value={tp} onChange={(e) => setTp(e.target.value)} />
+                </label>
+                <label>
+                  손절가
+                  <input inputMode="decimal" value={sl} onChange={(e) => setSl(e.target.value)} />
+                </label>
+              </div>
+              <button
+                className="ex-wide"
+                disabled={!!run.pendingClose || (+tp === run.plan.tp && +sl === run.plan.sl)}
+                onClick={() =>
+                  ask('protect', '보호 주문 변경', '전량 익절 ' + n(tp) + ' / 손절 ' + n(sl), {
+                    tp: +tp,
+                    sl: +sl,
+                  })
+                }
+              >
+                익절·손절 변경
+              </button>
+              <div className="ex-fields">
+                <label>
+                  정리 비율 (%)
+                  <input
+                    type="number"
+                    min="1"
+                    max="99"
+                    value={pct}
+                    onChange={(e) => setPct(e.target.value)}
+                  />
+                </label>
+                <button
+                  disabled={!!run.pendingClose || !(+pct >= 1 && +pct < 100)}
+                  onClick={() =>
+                    ask(
+                      'close',
+                      '일부 시장가 정리',
+                      n(held) + ' BTC의 ' + pct + '% · 최소 수량 단위로 내림',
+                      { percent: +pct },
+                    )
+                  }
+                >
+                  일부 정리
+                </button>
+              </div>
+              <button
+                className="ex-wide ex-live"
+                disabled={!!run.pendingClose}
+                onClick={() =>
+                  ask(
+                    'close',
+                    '전량 시장가 정리',
+                    side(run.plan.side) + ' ' + n(held) + ' BTC · 감축 전용',
+                    { percent: 100 },
+                  )
+                }
+              >
+                전량 정리
+              </button>
+            </>
+          ))}
+      </fieldset>
+    </>
+  )
+}
+
+export function OrderPanel({
+  trade,
+  data,
+  reload,
+}: {
+  trade?: Trade
+  data: ExchangeSnapshot
+  reload: () => void
+}) {
+  const [settings, setSettings] = useState<GridSettings>({ count: 10, leverage: 10, shape: 'flat' })
+  const [preview, setPreview] = useState<Preview>()
+  const [intent, confirm] = useState<Intent>()
+  const [notice, report] = useState('')
+  const [busy, setBusy] = useState(false)
+  const sending = useRef(false)
+  const run = data.trading?.active
+  async function submit(name: string, body: Record<string, unknown>) {
+    if (sending.current) return
+    if (name === 'execute' && (!preview || preview.expires <= Date.now())) {
+      confirm(undefined)
+      setPreview(undefined)
+      report(reasons.stale)
+      return
+    }
+    sending.current = true
+    setBusy(true)
+    report('')
+    confirm(undefined)
+    setPreview(undefined)
+    try {
+      const member = getMember()
+      if (!member) throw Error('denied')
+      const res = await fetch('/api/exchange/' + name, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        redirect: 'error',
+        body: JSON.stringify({ ...member, command: body }),
+        signal: AbortSignal.timeout(30000),
+      })
+      const reply = await res.json()
+      if (!res.ok) throw Error(reply.error)
+      if (name === 'preview') setPreview(reply)
+      else report(reply.warning ? reasons[reply.warning] : '요청 접수 · Gate 결과를 확인하고 있어요.')
+    } catch (e) {
+      report(
+        (e instanceof Error && reasons[e.message]) ||
+          reasons[name === 'preview' ? 'unavailable' : 'uncertain'],
+      )
+    } finally {
+      sending.current = false
+      setBusy(false)
+      if (name !== 'preview') reload()
+    }
+  }
+  if (!data.canTrade || (!run && (!trade || trade.stage !== '대기'))) return null
+  return (
+    <div className="ex-card ex-trading">
+      <fieldset disabled={!!intent}>
+        {run ? (
+          <Manage run={run} data={data} confirm={confirm} busy={busy} />
+        ) : (
+          trade && (
+            <Grid
+              trade={trade}
+              settings={settings}
+              preview={preview}
+              busy={busy}
+              change={(v) => {
+                setSettings(v)
+                setPreview(undefined)
+                confirm(undefined)
+                report('')
+              }}
+              request={() => submit('preview', { plan: orderPlan(trade), settings })}
+              confirm={confirm}
+            />
+          )
+        )}
+      </fieldset>
+      {intent && (
+        <div className="ex-confirm" role="alert">
+          <strong>Gate 실계좌에서 실행합니다</strong>
+          <p>{intent.detail}</p>
+          <div className="ex-row">
+            <button onClick={() => confirm(undefined)}>돌아가기</button>
+            <button className="ex-live" onClick={() => void submit(intent.name, intent.body)}>
+              {intent.label} 확인
+            </button>
+          </div>
+        </div>
+      )}
+      {(notice || busy) && (
+        <p role="status" className="sc-warn">
+          {busy ? 'Gate 확인 중…' : notice}
+        </p>
+      )}
+    </div>
+  )
+}
