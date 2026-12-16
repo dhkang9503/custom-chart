@@ -190,7 +190,16 @@ export async function readExchange(storage, env, member, resource) {
         throw new ApiFailure('invalid_data')
       for (const k of ['account', 'position', 'orders', 'fills', 'history']) payload[k] = data[k]
       payload.canTrade = data.enabled === true && tradingConfigured(env)
-      if (data.trading) payload.trading = data.trading
+      if (data.trading) {
+        payload.trading = data.trading
+        // A fresh preview can follow a reset before the next room alarm.
+        // Release the matching lock only after EC2 confirms its lifecycle.
+        if (!data.trading.active && Array.isArray(data.trading.journal)) {
+          const lock = (await storage.get('room'))?.execution
+          if (lock && data.trading.journal.some((entry) => entry.ticket === lock.ticket))
+            await syncExecution(storage, env, lock)
+        }
+      }
       payload.events = ((await storage.get('exchange-events')) ?? []).slice(0, 30)
     } else if (resource !== 'health') payload[resource] = data[resource]
     if (!(await paired())) return denied()

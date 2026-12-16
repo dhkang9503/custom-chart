@@ -250,15 +250,83 @@ class Trading:
         s["filled"] = float(total)
         if fills:
             s["first"] = fills[0]["at"]
-        pending = any(not v.get("rejected") and v.get("id") not in known for v in s["orders"].values())
+        pending = [v for v in s["orders"].values() if not v.get("rejected")
+                   and not v.get("cancelledEmpty") and v.get("id") not in known]
         return opened, guards, pending, total
 
-    async def cancel(self, orders):
+    @staticmethod
+    def cancelled_empty(raw, key):
+        # A successful HTTP response alone does not exclude a fill racing the cancellation.
+        return (isinstance(raw, dict) and raw.get("contract") == CONTRACT and
+                str(raw.get("id")) == key and raw.get("status") == "finished" and
+                raw.get("finish_as") == "cancelled" and raw.get("left") is not None and
+                dec(raw.get("size", 0)) != 0 and abs(dec(raw["size"])) == abs(dec(raw["left"])))
+
+    async def cancel(self, s, orders):
+        entries = {item["id"]: item for item in s["orders"].values() if "id" in item}
         for o in orders:
             key = o["id"]
             path = ("price_orders/" + oid(key[8:]) if key.startswith("trigger:")
                     else "orders/" + oid(key))
-            await self.gate.request("DELETE", path)
+            raw = await self.gate.request("DELETE", path)
+            if key in entries and self.cancelled_empty(raw, key):
+                entries[key]["cancelledEmpty"] = True
+                self.save(s)
+
+    async def verify_empty(self, s, snap, pending):
+        # The time-range feed may omit zero-fill cancellations. Prefer an
+        # authoritative terminal response for every missing entry.
+        if (snap["orders"] or snap["position"] or s.get("filled") or s.get("mixed")
+                or s.get("first") or s.get("pendingClose") or s.get("guards")
+                or s.get("pendingGuards") or self.history(s, "fills")):
+            s.pop("emptySince", None)
+            return "resetConflict"
+        now = snap["syncedAt"]
+        if now < s.get("lookupAfter", 0):
+            return "resetLookup"
+        missing = False
+        lookups = 0
+        # Limit per-cycle requests even for a 100-entry grid.
+        for item in pending:
+            key = item.get("id")
+            if not key or item.get("notFound"):
+                missing = True
+                continue
+            if lookups == 5:
+                return "resetChecking"
+            lookups += 1
+            try:
+                raw = await self.gate.get("orders/" + oid(key))
+                if not self.cancelled_empty(raw, key):
+                    s["lookupAfter"] = now + 10000
+                    s.pop("emptySince", None)
+                    return "resetConflict"
+                item["cancelledEmpty"] = True
+            except GateError as exc:
+                if exc.status not in (400, 404) or exc.label != "ORDER_NOT_FOUND":
+                    s["lookupAfter"] = now + 10000
+                    return "resetLookup"
+                item["notFound"] = True
+                missing = True
+        if not missing:
+            return None
+        # No ID or the exchange has aged the order out. A missing order is not
+        # proof of cancellation. Never dismiss a lost submission without a reset.
+        if any(not i.get("id") for i in pending) and s.get("stopping") != "reset":
+            return "resetNeeded"
+        start = s["started"]
+        since = s.setdefault("emptySince", now)
+        if now - since < 2000 or now < start + 120000:
+            return "resetWaiting"
+        if now - start > 604798000:
+            return "resetConflict"
+        # Verify the full execution interval, not only the latest polling window.
+        fills = await self.gate.pages("my_trades_timerange", **{"from": start // 1000 - 1,
+                                                               "to": now // 1000})
+        if fills:
+            s.pop("emptySince", None)
+            return "resetConflict"
+        return None
 
     @staticmethod
     def guard_body(plan, kind):
@@ -402,7 +470,7 @@ class Trading:
             if opened:
                 s["stopping"] = "mixed"
                 self.save(s)
-                await self.cancel(opened)
+                await self.cancel(s, opened)
             return
         # Any reduction stops accumulation, including a manual partial close on Gate.
         if filled and dec(held) < filled and not s.get("stopping"):
@@ -428,12 +496,22 @@ class Trading:
                     s["warning"] = "uncertain"
         if opened and s.get("stopping"):
             self.save(s)
-            await self.cancel(opened)
+            await self.cancel(s, opened)
             self.service.wake.set()
             return
         if pending:
-            s["warning"] = "uncertain"
-            return
+            if opened or pos or filled:
+                s.setdefault("warning", "uncertain")
+                s.pop("emptySince", None)
+                return
+            try:
+                warning = await self.verify_empty(s, snap, pending)
+            except Exception:
+                s["lookupAfter"] = snap["syncedAt"] + 10000
+                warning = "resetLookup"
+            if warning:
+                s["warning"] = warning
+                return
         if opened or pos:
             return
         # A disappearance must have a terminal record. Recheck a flat account
@@ -449,7 +527,7 @@ class Trading:
         if guards:
             raw = await self.gate.get("positions/" + CONTRACT)
             require(not dec(raw["size"]), "mixed")
-            await self.cancel(guards)
+            await self.cancel(s, guards)
             self.service.wake.set()
             return
         if filled:
@@ -461,6 +539,10 @@ class Trading:
 
     async def manage(self, args):
         s = self.active
+        if not s and args.get("action") == "reset":
+            prior = self.lifecycle(args["ticket"])
+            if prior.get("state") == "done" and prior.get("stage") == "대기":
+                return {"accepted": True}
         require(s and s["ticket"] == args["ticket"] and args["revision"] == s["revision"], "stale")
         action = args["action"]
         snap = self.service.ledger.snapshot
@@ -478,18 +560,18 @@ class Trading:
             if key:
                 matches = [o for o in opened if o["id"] == key]
                 require(action == "cancel" and len(matches) == 1, "stale")
-                await self.cancel(matches)
+                await self.cancel(s, matches)
             else:
                 require(opened or (pending and not pos and not filled), "stale")
                 if pending and not opened and not filled and not pos:
-                    # Only an explicit reset can release a lost acknowledgement.
-                    require(action == "reset" and clock() - s["started"] > 120000
-                            and not snap["orders"] and not self.history(s, "fills"), "uncertain")
-                    self.finish(s, "재설정")
-                    return {"accepted": True}
+                    require(action == "reset" and not snap["orders"] and not self.history(s, "fills")
+                            and not s.get("mixed") and not s.get("guards"), "resetConflict")
+                if action == "reset":
+                    s["warning"] = "resetChecking"
                 s["stopping"] = action
                 self.save(s)
-                await self.cancel(opened)
+                await self.cancel(s, opened)
+                self.service.wake.set()
             return {"accepted": True}
 
         require(not s.get("mixed") and pos and pos["side"] == s["plan"]["side"] and dec(pos["quantity"]) <= filled
