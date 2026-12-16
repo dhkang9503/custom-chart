@@ -37,7 +37,7 @@ def fixtures(path):
         return [{"id": 11, "initial": {"contract": CONTRACT, "close": True, "size": 0, "price": "0"},
                  "trigger": {"price": "42650", "rule": 2}, "status": "open", "create_time": NOW-150}]
     if path == "my_trades_timerange":
-        return [{"id": ORDER+1, "order_id": str(ORDER), "size": "280", "price": "43098",
+        return [{"trade_id": str(ORDER+1), "order_id": str(ORDER), "size": "280", "price": "43098",
                  "close_size": 0, "create_time": NOW-190, "fee": "-0.2", "role": "maker"}]
     if path == "orders_timerange":
         return [{"id": 11, "create_time": NOW-200, "finish_time": NOW-100, "finish_as": "cancelled"},
@@ -102,10 +102,21 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["remainingQuantity"], 0.0185)
         self.assertEqual(stop["kind"], "SL")
         self.assertTrue(stop["closeAll"])
+        self.assertEqual(fills[0]["id"], str(ORDER+1))
         self.assertEqual(fills[0]["orderId"], str(ORDER))
         self.assertEqual(history[0]["entryPrice"], 50290.3)
         self.assertEqual(history[0]["funding"], 0.1)
         self.assertNotIn('"user"', json.dumps(self.data))
+
+    def test_trade_identity_is_stable_across_list_and_time_range(self):
+        trade = fixtures("my_trades_timerange")[0]
+        legacy = dict(trade)
+        legacy["id"] = int(legacy.pop("trade_id"))
+        self.assertEqual(self.gate.fill(trade), self.gate.fill(legacy))
+        self.assertEqual(self.gate.fill(dict(trade, id=42))["id"], str(ORDER+1))
+        del legacy["id"]
+        with self.assertRaises(ValueError):
+            self.gate.fill(legacy)
 
     async def test_short_and_non_exit_condition(self):
         raw = dict(fixtures("positions/BTC_USDT"), size="-280", leverage="3")
