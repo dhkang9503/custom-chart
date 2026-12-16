@@ -35,6 +35,7 @@ const reasons: Record<string, string> = {
   market: 'Binance 폐기선 확인이 지연되고 있어요. Gate에서 주문을 확인해 주세요.',
   mixed: '시나리오 체결량과 실제 포지션이 달라요. Gate에서 확인해 주세요.',
   protection: '전량 지정가 등록 미확인 · Gate에서 익절·손절 주문을 확인하세요.',
+  guardConflict: '기존 주문 또는 포지션 상태가 바뀌어 중복 등록을 차단했어요.',
   limitPending: '전량 지정가가 발동했지만 포지션이 남아 있어요. Gate에서 체결 상태를 확인하세요.',
   settling: 'Gate 종료 내역을 대조하고 있어요.',
   uncertain: '처리 결과 확인 중 · 재주문하지 말고 Gate 주문과 체결을 확인하세요.',
@@ -313,6 +314,10 @@ function Manage({
     })
   const open = run.open.length
   const held = run.held
+  const retry = run.retryGuards ?? []
+  const retryLevels = retry.map((k) =>
+    k === 'SL' ? '손절 ' + n(run.plan.sl) : '익절 ' + n(run.plan.tp),
+  ).join(' / ')
   return (
     <>
       <div className="ex-row">
@@ -343,12 +348,37 @@ function Manage({
         <small>발동 시 보유 전량 · 현재 {n(held)} BTC · 추가 체결분 포함</small>
       )}
       <GuardErrors errors={run.guardErrors} />
+      {!!held && data.orders
+        .filter((o) => (o.kind === 'SL' || o.kind === 'TP') && run.guardErrors?.[o.kind]
+          && o.closeAll && o.reduceOnly && o.side === (run.plan.side === 'LONG' ? 'SELL' : 'BUY'))
+        .map((o) => (
+          <small key={o.id}>
+            Gate 별도 전량 {o.kind === 'SL' ? '손절' : '익절'} · 발동 {n(o.triggerPrice)} ·{' '}
+            {o.price ? '지정가 ' + n(o.price) : '시장가'} · 자동 변경 제외
+          </small>
+        ))}
       {run.warning && (
         <p className="sc-warn" role="alert">
           {reasons[run.warning]} {run.failed.length ? '거절 순번 ' + run.failed.join(', ') : ''}
         </p>
       )}
       <fieldset disabled={busy}>
+        {!!retry.length && (
+          <>
+            <small>거절된 {retryLevels}만 전량 조건부 지정가로 다시 요청할 수 있어요. 신규 진입은 없습니다.</small>
+            <button
+              className="ex-wide"
+              onClick={() =>
+                ask('retryGuards', '보호 주문 재등록',
+                  side(run.plan.side) + ' ' + n(held) + ' BTC · ' + retryLevels +
+                  ' · Gate 전량 조건부 지정가 · 발동가와 지정가가 같아 미체결될 수 있습니다.',
+                  { id: retry.join('+'), tp: run.plan.tp, sl: run.plan.sl })
+              }
+            >
+              보호 주문 재등록
+            </button>
+          </>
+        )}
         {data.orders
           .filter((o) => run.open.includes(o.id))
           .map((o) => (

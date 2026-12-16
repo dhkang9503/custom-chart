@@ -382,7 +382,7 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
             price = "44080" if o["trigger"]["rule"] == 1 else "42650"
             self.assertEqual(o["trigger"]["price"], price)
             self.assertEqual(o["trigger"]["price_type"], 0)
-            self.assertEqual(o["initial"], dict(contract=CONTRACT, size=0, price=price,
+            self.assertEqual(o["initial"], dict(contract=CONTRACT, size=0, amount="0", text="api", price=price,
                                                 tif="gtc", close=True, reduce_only=True))
         self.init_service()
         await self.svc.refresh()
@@ -583,6 +583,84 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.tr.active["protected"])
         with self.assertRaises(Refused):
             await self.manage("protect", tp=44000, sl=50800)
+        kept = self.gate.triggers[0]["id"]
+        self.assertEqual(self.tr.summary()["active"]["retryGuards"], ["TP"])
+        await self.manage("retryGuards", id="TP", tp=PLAN["tp"], sl=PLAN["sl"])
+        await self.svc.refresh()
+        self.assertEqual(self.gate.triggers[0]["id"], kept)
+        self.assertEqual(len(self.gate.triggers), 2)
+        self.assertTrue(self.tr.active["protected"])
+
+    async def rejected_pair(self):
+        await self.start()
+        self.gate.fill_entry(2)
+        send = self.gate.request
+        async def reject(method, endpoint, body=None, **params):
+            if endpoint == "price_orders":
+                raise GateError(400, endpoint, "AUTO_INVALID_PARAM", "price")
+            return await send(method, endpoint, body, **params)
+        self.gate.request = reject
+        await self.svc.refresh()
+        self.gate.request = send
+        await self.svc.refresh()
+        self.assertEqual(self.tr.summary()["active"]["retryGuards"], ["SL", "TP"])
+        return dict(id="SL+TP", tp=PLAN["tp"], sl=PLAN["sl"])
+
+    async def test_manual_recovery_preserves_limits_and_full_close_across_restart(self):
+        args = await self.rejected_pair()
+        original = len(self.gate.writes)
+        rev = self.tr.active["revision"]
+        await self.manage("retryGuards", **args)
+        self.assertFalse(self.tr.active["protected"])
+        with self.assertRaises(Refused):
+            await self.manage("retryGuards", **args, revision=rev)
+        self.init_service()
+        await self.svc.refresh()
+        self.assertEqual(self.tr.summary()["active"]["retryGuards"], [])
+        self.assertEqual(self.tr.summary()["active"]["guardErrors"], {})
+        self.assertTrue(self.tr.active["protected"])
+        self.assertEqual(len(self.gate.writes) - original, 2)
+        for method, endpoint, body, _ in self.gate.writes[original:]:
+            self.assertEqual((method, endpoint), ("POST", "price_orders"))
+            self.assertEqual(body["order_type"], "plan-close-short-position")
+            initial = body["initial"]
+            self.assertTrue(initial["close"] and initial["reduce_only"])
+            self.assertEqual((initial["size"], initial["amount"], initial["tif"]), (0, "0", "gtc"))
+            self.assertEqual(initial["price"], body["trigger"]["price"])
+            self.assertIn(initial["price"], ("51200", "44750"))
+
+    async def test_recovery_refuses_external_orders_crossed_stop_and_stale_levels(self):
+        args = await self.rejected_pair()
+        original = len(self.gate.writes)
+        for bad in [dict(args, id="SL"), dict(args, sl=51201)]:
+            with self.assertRaises(Refused):
+                await self.manage("retryGuards", **bad)
+        self.gate.book.update(last="51201")
+        with self.assertRaisesRegex(Refused, "stopReached"):
+            await self.manage("retryGuards", **args)
+        self.gate.book.update(last="46000")
+        self.gate.triggers.append(dict(self.tr.guard_body(PLAN, "SL"), id=1234,
+                                       create_time=time.time(), status="open"))
+        await self.svc.refresh()
+        self.assertEqual(self.tr.summary()["active"]["retryGuards"], [])
+        with self.assertRaisesRegex(Refused, "guardConflict"):
+            await self.manage("retryGuards", **args)
+        self.assertEqual(len(self.gate.writes), original)
+        self.assertEqual(self.gate.triggers[0]["id"], 1234)
+
+    async def test_recovery_timeout_never_reposts_even_after_restart(self):
+        args = await self.rejected_pair()
+        self.gate.no_stop = True
+        await self.manage("retryGuards", **args)
+        issued = len(self.gate.writes)
+        self.gate.no_stop = False
+        self.init_service()
+        await self.svc.refresh()
+        self.assertEqual(self.tr.active["protection"], {"SL":"unknown", "TP":"unknown"})
+        self.assertEqual(self.tr.summary()["active"]["retryGuards"], [])
+        with self.assertRaises(Refused):
+            await self.manage("retryGuards", **args)
+        self.assertEqual(len(self.gate.writes), issued)
 
     async def test_trigger_ownership_and_cleanup(self):
         args = await self.start()
