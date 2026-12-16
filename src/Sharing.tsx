@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { ROOM_CAPACITY } from './roomLimits.ts'
+import { useEffect, useState } from 'react'
 import { Users, Copy, Crosshair, ArrowLeft, Link2, Plus, Unlink2, Upload } from 'lucide-react'
 import { connect, getMember, randomId, requestRoom, switchChart } from './room.ts'
 import { personalDrawings, shared } from './workspace.ts'
@@ -25,6 +26,11 @@ export default function Sharing({
   const [message, note] = useState('')
   const [joining, join] = useState(incoming !== undefined)
   const [confirm, ask] = useState<'unlink' | 'import'>()
+  useEffect(() => {
+    show('')
+    note('')
+    ask(undefined)
+  }, [count])
   const pending = status === '공유 저장 대기'
   async function run(task: () => Promise<void>) {
     if (busy) return
@@ -59,7 +65,7 @@ export default function Sharing({
     <div className="sharing">
       {joining ? (
         <>
-          <p>공유 차트에서는 두 브라우저가 작도와 시나리오를 함께 수정해요. 기존 개인 차트는 그대로 보관돼요.</p>
+          <p>공유 차트에서는 최대 {ROOM_CAPACITY}개 브라우저가 작도와 시나리오를 함께 수정해요. 기존 개인 차트는 그대로 보관돼요.</p>
           {member && <p className="caution">다른 공유 차트에 연결하면 현재 공유 차트에서 나가요.</p>}
           {!incoming && (
             <input
@@ -91,7 +97,7 @@ export default function Sharing({
             <span>
               {shared ? '공유 차트' : '개인 차트'}
               <small>
-                {shared ? status + ' · ' + count + '/2 연결' : '개인 작도는 자동으로 공유되지 않아요.'}
+                {shared ? status + ' · ' + count + '/' + ROOM_CAPACITY + ' 연결' : '개인 작도는 자동으로 공유되지 않아요.'}
               </small>
             </span>
           </div>
@@ -105,10 +111,10 @@ export default function Sharing({
                 <ArrowLeft />
                 개인 차트로 돌아가기
               </button>
-              {count === 1 && (
+              {count < ROOM_CAPACITY ? (
                 <>
                   <p>
-                    연결 링크는 24시간 동안 한 번만 쓸 수 있어요. 새로 발급하면 이전 링크는 만료돼요.
+                    브라우저마다 새 링크가 필요해요. 연결 링크는 24시간 동안 한 번만 쓸 수 있어요. 새로 발급하면 이전 링크는 만료돼요.
                   </p>
                   <button className="primary" disabled={busy} onClick={() => run(invite)}>
                     <Link2 />
@@ -128,7 +134,21 @@ export default function Sharing({
                       </button>
                     </>
                   )}
+                  <button
+                    className="option"
+                    disabled={busy}
+                    onClick={() => run(async () => {
+                      await requestRoom(member!, 'expireInvite')
+                      show('')
+                      note('기존 연결은 유지하고 초대 링크만 만료시켰어요.')
+                    })}
+                  >
+                    <Unlink2 />
+                    연결 링크 만료시키기
+                  </button>
                 </>
+              ) : (
+                <p>최대 {ROOM_CAPACITY}개 브라우저가 모두 연결됐어요.</p>
               )}
               {confirm === 'import' ? (
                 <>
@@ -153,15 +173,16 @@ export default function Sharing({
               {confirm === 'unlink' ? (
                 <>
                   <p>
-                    상대 기기의 접속과 초대 링크를 해제할까요? 이미 받아 간 작도는 상대 기기에 남을 수
-                    있어요.
+                    이 브라우저를 제외한 {count - 1}대의 연결과 초대 링크를 모두 해제할까요?
+                    이미 받아 간 작도와 시나리오는 다른 기기에 남을 수 있어요.
                   </p>
                   <button
                     className="option red"
                     disabled={busy}
                     onClick={() =>
                       run(async () => {
-                        await requestRoom(member!, 'unlink')
+                        const { conflict } = await requestRoom(member!, 'unlink', { expectedCount: count })
+                        if (conflict) throw Error('연결 대수가 바뀌었어요. 다시 확인해 주세요.')
                         show('')
                         ask(undefined)
                         note('접속과 연결 링크를 해제했어요.')
@@ -172,9 +193,9 @@ export default function Sharing({
                   </button>
                 </>
               ) : (
-                <button className="option" onClick={() => ask('unlink')}>
+                count > 1 && <button className="option" onClick={() => ask('unlink')}>
                   <Unlink2 />
-                  {count === 2 ? '상대 기기 연결 해제' : '연결 링크 만료시키기'}
+                  다른 기기 {count - 1}대 연결 해제
                 </button>
               )}
               {confirm && (

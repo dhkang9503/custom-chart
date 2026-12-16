@@ -53,10 +53,11 @@ export function splitInvite(input: string) {
 }
 export async function requestRoom(
   member: Member,
-  action: 'create' | 'join' | 'invite' | 'unlink' | 'read' | 'save' | 'backfill',
+  action: 'create' | 'join' | 'invite' | 'expireInvite' | 'unlink' | 'read' | 'save' | 'backfill',
   fields: {
     backfill?: Backfill
     ticket?: string
+    expectedCount?: number
     revision?: number
     drawings?: Drawing[]
     plans?: Plan[]

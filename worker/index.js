@@ -1,3 +1,4 @@
+import { ROOM_CAPACITY } from '../src/roomLimits.ts'
 import { onRequest } from '../functions/api/workspace.js'
 import { validDrawings } from './validation.js'
 import {
@@ -55,7 +56,7 @@ export default {
   },
 }
 
-// One private room, two independent browser keys. The invite is neither key.
+// One private room with independent browser keys and a single-use invite.
 // Transactions serialize simultaneous joins and compare-and-swap drawing updates.
 export class DrawingRoom {
   constructor(ctx) {
@@ -69,7 +70,7 @@ export class DrawingRoom {
     if (!prior) return
     const result = await checkTrade(trade, prior, Date.now())
     // Never let a late market response revive a closed trade or roll back
-    // drawings from either client. Re-read inside the write transaction.
+    // drawings from any client. Re-read inside the write transaction.
     await this.storage.transaction(async (tx) => {
       const room = await tx.get('room')
       const current = activeTrade(room?.plans ?? [])
@@ -94,7 +95,7 @@ export class DrawingRoom {
   }
 
   async fetch(request) {
-    const { action, key, ticket, revision, drawings, plans, checkMarket, monitor, backfill } =
+    const { action, key, ticket, revision, drawings, plans, checkMarket, monitor, backfill, expectedCount } =
       await request.json()
     const member = await digest(key)
     if (action === 'probe' || (action === 'read' && checkMarket === true)) {
@@ -139,7 +140,7 @@ export class DrawingRoom {
           status,
         )
       if (action === 'join' && !r.members.includes(member)) {
-        if (!invite || r.members.length !== 1 || r.invite !== invite || !(now < r.deadline))
+        if (!invite || r.members.length >= ROOM_CAPACITY || r.invite !== invite || !(now < r.deadline))
           return denied()
         r.members.push(member)
         delete r.invite
@@ -181,11 +182,17 @@ export class DrawingRoom {
         case 'create':
           return snapshot()
         case 'invite':
-          if (r.members.length !== 1 || !invite || invite === member) return denied()
+          if (r.members.length >= ROOM_CAPACITY || !invite || r.members.includes(invite)) return denied()
           r.invite = invite
           r.deadline = now + 86400000
           break
+        case 'expireInvite':
+          delete r.invite
+          delete r.deadline
+          break
         case 'unlink':
+          // An older tab cannot confirm removing a third member it hasn't seen.
+          if (r.members.length !== (expectedCount ?? 2)) return snapshot(409)
           r.members = [member]
           delete r.invite
           delete r.deadline

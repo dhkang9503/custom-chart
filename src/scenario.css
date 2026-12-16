@@ -722,3 +722,194 @@ header .plan-open b {
 .sc-result svg {
   width: 14px;
 }
+
+/* Keep the original grid and modal on phone and portrait screens. */
+.workbench,
+.chart-region {
+  display: contents;
+}
+.workbench.split {
+  grid-column: 1 / -1;
+  min-height: 0;
+  display: flex;
+}
+.split .chart-region {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  container: charts / inline-size;
+}
+.split .stage {
+  flex: 1;
+}
+.split .warning,
+.split footer {
+  flex: none;
+}
+.split .sc-docked {
+  position: static;
+  flex: none;
+  width: 25%;
+  min-width: 320px;
+  max-width: 44%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  container: scenarios / inline-size;
+}
+@media (max-width: 1319px) {
+  .split .sc-docked {
+    width: 30%;
+  }
+}
+.sc-docked .sc-wrap,
+.sc-docked .sc-form {
+  height: 100%;
+  max-height: 100%;
+}
+.sc-docked .sc-scroll {
+  flex: 1;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.sc-docked .sc-head,
+.sc-docked .sc-tabs,
+.sc-docked .sc-bottom {
+  flex: none;
+}
+.sc-docked[inert] {
+  opacity: 0.65;
+}
+.sc-divider {
+  position: relative;
+  flex: none;
+  width: 10px;
+  display: grid;
+  place-items: center;
+  border-inline: 1px solid var(--edge);
+  background: #0b1018;
+  color: #73839a;
+  touch-action: none;
+  cursor: col-resize;
+  z-index: 1;
+}
+.sc-divider::before {
+  content: '';
+  position: absolute;
+  inset: 0 -3px;
+}
+.sc-divider svg {
+  width: 14px;
+  margin-inline: -3px;
+  pointer-events: none;
+}
+.sc-divider:hover,
+.sc-divider:active,
+.sc-divider:focus-visible {
+  background: #2a243b;
+  color: #d0b7ff;
+  outline: none;
+}
+.sc-current h3,
+.sc-overview summary {
+  color: #d6c3ff;
+  font-weight: 600;
+  font-size: 13px;
+}
+.sc-current h3 {
+  margin: 0 0 8px;
+}
+.sc-overview summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 42px;
+  border-block: 1px solid var(--border);
+  cursor: pointer;
+  user-select: none;
+}
+.sc-overview summary::-webkit-details-marker {
+  display: none;
+}
+.sc-overview summary svg {
+  width: 16px;
+}
+.sc-overview[open] summary svg {
+  transform: rotate(90deg);
+}
+.sc-overview .sc-family,
+.sc-current .sc-card + .sc-card {
+  margin-top: 9px;
+}
+.sc-docked .sc-legend,
+.sc-docked .sc-tail {
+  flex-wrap: wrap;
+}
+.sc-docked .sc-legend span {
+  white-space: nowrap;
+}
+.sc-docked .sc-card p {
+  line-height: 1.65;
+  word-break: keep-all;
+}
+.sc-docked .sc-parent {
+  color: var(--violet);
+}
+@container scenarios (max-width: 385px) {
+  .sc-docked .sc-scroll {
+    padding: 12px 10px;
+  }
+  .sc-docked .sc-card,
+  .sc-docked .sc-block {
+    padding: 9px 10px;
+  }
+  .sc-docked .sc-head,
+  .sc-docked .sc-bottom {
+    padding: 9px 10px;
+  }
+  .sc-docked .sc-tabs {
+    padding: 0 10px;
+    gap: 10px;
+  }
+  .sc-docked .sc-levels b,
+  .sc-docked .sc-actions button {
+    font-size: 12px;
+  }
+  .sc-docked .sc-legend {
+    gap: 9px;
+  }
+}
+/* The chart can be much narrower than its desktop viewport. */
+@container charts (max-width: 1120px) {
+  footer, .toolList { gap: 2px; }
+  footer button { padding: 0 8px; }
+}
+@container charts (max-width: 950px) {
+  footer { padding: 4px 7px; }
+  footer button {
+    flex-direction: column;
+    gap: 3px;
+    font-size: 10px;
+    height: 44px;
+    padding: 0 4px;
+  }
+  .toolList { flex: 1; justify-content: space-around; }
+  footer .magnet svg:last-child { display: none; }
+  footer .separator { margin: 0 4px; }
+  .linkbar { height: 44px; }
+  .panel-title { height: 34px; padding: 0 8px; gap: 8px; }
+  .columns .rangeDelta, .columns .range { display: none; }
+}
+@container charts (max-width: 710px) {
+  .linkbar, .context { gap: 2px; }
+  .mode button { padding: 0 7px; }
+  .linkbar .wide, .context strong, .rangeDelta { display: none; }
+  .linkbar .separator { margin-inline: 2px; }
+  .linkbar > button, .context button { padding-inline: 3px; min-width: 30px; }
+  .fib-actions button { flex-direction: column; font-size: 10px; }
+  .columns .panel-title { gap: 4px; }
+  .columns .panel-title strong { font-size: 12px; }
+}

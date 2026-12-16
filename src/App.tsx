@@ -86,6 +86,8 @@ import {
   type Mode,
 } from './model.ts'
 import { useMarket } from './market.ts'
+import { DockDivider, useScenarioDock } from './scenarioDock.tsx'
+import { ROOM_CAPACITY } from './roomLimits.ts'
 import Sharing from './Sharing.tsx'
 import { focusView, invitation } from './room.ts'
 import { shared, personalDrawings, useWorkspace, type Workspace } from './workspace.ts'
@@ -120,6 +122,7 @@ export default function App() {
   const feed = useMarket(reload)
   const [cursor, setCursor] = useState<Cursor>()
   const [expanded, setExpanded] = useState<Side>()
+  const dock = useScenarioDock()
   const [scenarios, showScenarios] = useState(false)
   const [picker, pick] = useState<PickTask>()
   const [spotlight, highlight] = useState<{ id: string; archived: boolean }>()
@@ -258,7 +261,9 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (research || (scenarios && !picker)) return
+      if (research || (!dock.wide && scenarios && !picker)) return
+      if (!picker && e.target instanceof HTMLElement &&
+          e.target.closest('.sc-panel, input, select, textarea, [contenteditable]')) return
       if (picker) {
         if (e.key === 'Escape') {
           if (menu) setMenu(undefined)
@@ -403,6 +408,10 @@ export default function App() {
     setSetup(next)
   }
   function openPlans() {
+    if (dock.wide) {
+      dock.toggle()
+      return
+    }
     cancel()
     highlight(undefined)
     showScenarios(true)
@@ -440,6 +449,7 @@ export default function App() {
     } else patch({ period: p.period, views: next, mode: 'free', ghost: false })
   }
   function startPick(task: PickTask) {
+    cancel()
     beforePick.current = expanded
     setExpanded(1)
     setCursor(undefined)
@@ -744,7 +754,8 @@ export default function App() {
           title={due ? '시나리오 · 재검토 필요' : '시나리오'}
           aria-label="시나리오"
           aria-description={due ? '단기 시나리오 재검토 필요' : undefined}
-          disabled={!!picker || placing || !!handlePreview}
+          disabled={!!picker || (!dock.wide && (placing || !!handlePreview))}
+          aria-expanded={dock.wide ? dock.open : scenarios}
           onClick={openPlans}
         >
           <Waypoints />
@@ -822,6 +833,8 @@ export default function App() {
           {doc.columns ? <Rows2 /> : <Columns2 />}
         </button>
       </nav>
+      <div className={dock.open ? 'workbench split' : 'workbench'}>
+      <div className="chart-region">
       <div className={'stage ' + (doc.columns && expanded === undefined ? 'columns' : '')}>
         {doc.columns && expanded === undefined && linkControls}
         <div className="charts">
@@ -1050,8 +1063,14 @@ export default function App() {
           </>
         )}
       </footer>
-      {scenarios && (
+      </div>
+      {dock.open && <DockDivider {...dock} />}
+      {(scenarios || dock.wide) && (
         <ScenarioPanel
+          docked={dock.wide}
+          hiddenDock={dock.wide && !dock.open}
+          ratio={dock.ratio}
+          onEditorChange={showScenarios}
           shared={shared}
           serverWatch={serverWatch}
           status={status}
@@ -1062,7 +1081,10 @@ export default function App() {
           drawings={drawings}
           hidden={doc.hiddenPlans ?? []}
           muted={!!doc.hidePlans}
-          visible={(hiddenPlans, hidePlans) => patch({ hiddenPlans, hidePlans })}
+          visible={(hiddenPlans, hidePlans) => {
+            highlight(undefined)
+            patch({ hiddenPlans, hidePlans })
+          }}
           save={(next) =>
             patch({
               plans: next,
@@ -1075,9 +1097,10 @@ export default function App() {
           }
           pick={startPick}
           picking={!!picker}
-          close={() => showScenarios(false)}
+          close={dock.wide ? dock.toggle : () => showScenarios(false)}
         />
       )}
+      </div>
       {message && (
         <div role="status" className="toast">
           {message}
@@ -1225,7 +1248,7 @@ export default function App() {
             {menu === 'settings' && (
               <>
                 <button className="option" onClick={()=>setMenu('sharing')}>
-                  <Cloud/><span>비공개 작도 공유<small>{shared?status+' · '+count+'/2 연결':'개인 차트 · 다른 기기와 연결'}</small></span><ChevronRight/>
+                  <Cloud/><span>비공개 작도 공유<small>{shared?status+' · '+count+'/'+ROOM_CAPACITY+' 연결':'개인 차트 · 다른 기기와 연결'}</small></span><ChevronRight/>
                 </button>
                 <button className="option" onClick={() => patch({ percent: !doc.percent })}>
                   <Percent />
@@ -1268,7 +1291,7 @@ export default function App() {
                 {conflict && (
                   <>
                     <button className="option" onClick={() => choose('remote')}>
-                      {shared ? '충돌 항목은 상대 기기 버전 유지' : '서버 저장본 불러오기'}
+                      {shared ? '충돌 항목은 공유 저장본 유지' : '서버 저장본 불러오기'}
                     </button>
                     <button className="option" onClick={() => choose('local')}>
                       {shared ? '충돌 항목은 내 버전 유지' : '이 기기 저장본으로 서버 갱신'}
@@ -1291,7 +1314,7 @@ export default function App() {
             )}
             {menu === 'clear' && (
               <>
-                <p>{shared?'상대방에게도 반영돼요. 공유 차트의':'두 차트의'} 작도 {drawings.length}개를 모두 지울까요?</p>
+                <p>{shared?'모든 연결 기기에 반영돼요. 공유 차트의':'두 차트의'} 작도 {drawings.length}개를 모두 지울까요?</p>
                 <button
                   className="option red"
                   onClick={() => {

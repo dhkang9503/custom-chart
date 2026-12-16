@@ -7,6 +7,7 @@ import {
   ArrowUpRight,
   Check,
   ChevronRight,
+  PanelRightClose,
   Crosshair,
   Eye,
   EyeOff,
@@ -51,6 +52,10 @@ export type PickTask = {
   done: (points: Point[]) => void
 }
 type Props = {
+  docked: boolean
+  hiddenDock: boolean
+  ratio?: number
+  onEditorChange: (open: boolean) => void
   plans: Plan[]
   records: Observation[]
   drawings: Drawing[]
@@ -489,7 +494,7 @@ function EditorForm({
         {removing && o ? (
           <>
             <p>
-              {ctx.shared ? '두 기기에서 ' : ''}‘{o.title}’을 삭제할까요?
+              {ctx.shared ? '연결된 모든 기기에서 ' : ''}‘{o.title}’을 삭제할까요?
             </p>
             <div className="sc-actions">
               <button
@@ -535,11 +540,14 @@ export default function ScenarioPanel(ctx: Props) {
   const [error, report] = useState('')
   useLayoutEffect(() => {
     const el = dialog.current!
-    if (!ctx.picking) el.showModal()
+    // Keep the same editor mounted when rotating and when picking a chart price.
+    if (ctx.docked) el.open = !ctx.hiddenDock
+    else if (!ctx.picking) el.showModal()
     return () => el.close()
-  }, [ctx.picking])
+  }, [ctx.docked, ctx.hiddenDock, ctx.picking])
   function open(next?: Editor) {
     report('')
+    if (ctx.docked) ctx.onEditorChange(!!next)
     edit(next)
   }
   function back() {
@@ -578,6 +586,7 @@ export default function ScenarioPanel(ctx: Props) {
     return ''
   }
   const view = plans.filter((v) => closed(v) === archive).sort((a, b) => b.updated - a.updated)
+  const tradeFirst = ctx.docked && !archive
   const trades = view.filter((v): v is Trade => v.kind === 'trade')
   const done = trades.filter((t) => t.stage === '익절' || t.stage === '손절')
   const wins = done.filter((t) => t.stage === '익절').length
@@ -614,7 +623,7 @@ export default function ScenarioPanel(ctx: Props) {
     const parent = plans.find((m) => m.id === t.parent)
     return (
       <article className="sc-card sc-trade" key={t.id}>
-        {parent && !macros.some((m) => m.id === parent.id) && (
+        {parent && (tradeFirst || !macros.some((m) => m.id === parent.id)) && (
           <small className="sc-parent">
             <GitBranch />
             {parent.title}
@@ -777,7 +786,7 @@ export default function ScenarioPanel(ctx: Props) {
     )
   }
   function macro(m: Macro) {
-    const kids = trades.filter((t) => t.parent === m.id)
+    const kids = tradeFirst ? [] : trades.filter((t) => t.parent === m.id)
     return (
       <section className="sc-family" key={m.id}>
         <article className="sc-card sc-macro">
@@ -831,14 +840,18 @@ export default function ScenarioPanel(ctx: Props) {
   return (
     <dialog
       ref={dialog}
-      className="sc-panel"
+      id="scenario-panel"
+      className={ctx.docked ? 'sc-panel sc-docked' : 'sc-panel'}
+      style={ctx.docked && ctx.ratio ? { width: ctx.ratio * 100 + '%' } : undefined}
       aria-label="시나리오"
+      aria-modal={!ctx.docked}
+      inert={ctx.docked && ctx.picking}
       onCancel={(e) => {
         e.preventDefault()
         back()
       }}
       onClick={(e) => {
-        if (e.target === dialog.current && !editor) back()
+        if (!ctx.docked && e.target === dialog.current && !editor) back()
       }}
     >
       <div className="sc-wrap">
@@ -862,8 +875,8 @@ export default function ScenarioPanel(ctx: Props) {
               {ctx.shared ? ctx.status : '개인 차트'}
             </span>
           )}
-          <button aria-label="시나리오 닫기" onClick={ctx.close}>
-            <X />
+          <button aria-label={ctx.docked ? '시나리오 패널 접기' : '시나리오 닫기'} onClick={ctx.close}>
+            {ctx.docked ? <PanelRightClose /> : <X />}
           </button>
         </div>
         {ctx.conflict && (
@@ -949,8 +962,29 @@ export default function ScenarioPanel(ctx: Props) {
                   기존 단기가 여러 개라 감시를 보류했어요. 하나만 남기고 나머지는 종료해 주세요.
                 </p>
               )}
-              {macros.map(macro)}
-              {trades.filter((t) => !macros.some((m) => m.id === t.parent)).map(trade)}
+              {tradeFirst ? (
+                <>
+                  {!!trades.length && (
+                    <section className="sc-current">
+                      <h3>단기 시나리오</h3>
+                      {trades.map(trade)}
+                    </section>
+                  )}
+                  {!!macros.length && (
+                    <details className="sc-overview" open={!live}>
+                      <summary>
+                        <ChevronRight /> 전체 시나리오 <small>{macros.length}</small>
+                      </summary>
+                      {macros.map(macro)}
+                    </details>
+                  )}
+                </>
+              ) : (
+                <>
+                  {macros.map(macro)}
+                  {trades.filter((t) => !macros.some((m) => m.id === t.parent)).map(trade)}
+                </>
+              )}
               {!!trades.length && (
                 <p className="sc-tip">
                   미체결 폐기선 도달만 자동으로 기록해요. 체결·익절·손절은 직접 변경해요. 거래소 주문은
