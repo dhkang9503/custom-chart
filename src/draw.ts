@@ -341,7 +341,19 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
   }
   if (exchange) {
     const pos = exchange.position
-    if (pos) guide(pos.entryPrice, pos.side === 'LONG' ? 'Gate 롱' : 'Gate 숏', '#76d7ff', [8, 3])
+    if (pos) {
+      const y = co.y(pos.entryPrice)
+      const side = pos.side === 'LONG' ? 'Gate 롱' : 'Gate 숏'
+      const tint = '#76d7ff'
+      // Each device has its own zoom. Never draw a price line at a clamped price.
+      if (y < 0 || y > h) {
+        tags.push({
+          label: side + ' ' + price(pos.entryPrice, 1) + (y < 0 ? ' ↑' : ' ↓'),
+          y: y < 0 ? 11 : h - 11,
+          tint,
+        })
+      } else guide(pos.entryPrice, side, tint, [8, 3])
+    }
     const cells = new Set<string>()
     for (const f of exchange.fills) {
       const at = co.xy({ t: f.at, p: f.price })

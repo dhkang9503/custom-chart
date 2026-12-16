@@ -55,7 +55,9 @@ export const actions = {
   POSITION_CLOSED: '포지션 종료',
 }
 export type ExchangeEvent = { id: string; at: number; type: keyof typeof actions }
+export type ExchangeDisplay = { visible: boolean; revision: number }
 export type ExchangeSnapshot = {
+  display?: ExchangeDisplay
   canTrade?: boolean
   trading?: { active: Run | null; journal: RecordEntry[] }
   account: {

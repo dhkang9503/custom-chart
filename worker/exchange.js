@@ -92,7 +92,7 @@ export async function exchange(request, env) {
   )
     return denied()
   const hook = resource === 'events'
-  const command = ['preview', 'execute', 'manage'].includes(resource)
+  const command = ['display', 'preview', 'execute', 'manage'].includes(resource)
   if (!hook && !command && !resources.has(resource)) return response({ error: 'unknown' }, 404)
   const size = Number(request.headers.get('Content-Length'))
   if (!size || size > (hook ? 16384 : command ? 4096 : 512)) return response({ error: 'size' }, 413)
@@ -118,6 +118,25 @@ export async function exchange(request, env) {
     key: auth.key,
     resource,
     command: command ? auth.command : undefined,
+  })
+}
+
+// Independent of drawing revisions and order execution. No account data is stored here.
+const defaultDisplay = { visible: true, revision: 0 }
+export async function setDisplay(storage, member, input) {
+  return storage.transaction(async (tx) => {
+    if (!(await tx.get('room'))?.members.includes(member)) return denied()
+    if (
+      typeof input?.visible !== 'boolean' ||
+      !Number.isSafeInteger(input.revision) ||
+      input.revision < 0
+    )
+      return response({ error: 'invalid' }, 400)
+    const current = (await tx.get('gate-display')) ?? defaultDisplay
+    if (current.revision !== input.revision) return response({ display: current }, 409)
+    const display = { visible: input.visible, revision: current.revision + 1 }
+    await tx.put('gate-display', display)
+    return response({ display })
   })
 }
 
@@ -189,6 +208,7 @@ export async function readExchange(storage, env, member, resource) {
       )
         throw new ApiFailure('invalid_data')
       for (const k of ['account', 'position', 'orders', 'fills', 'history']) payload[k] = data[k]
+      payload.display = (await storage.get('gate-display')) ?? defaultDisplay
       payload.canTrade = data.enabled === true && tradingConfigured(env)
       if (data.trading) {
         payload.trading = data.trading
