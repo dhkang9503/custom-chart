@@ -1,5 +1,5 @@
 import type { ExchangeSnapshot } from './exchange.ts'
-import { metrics, reviewDue, type Plan } from './scenario.ts'
+import { metrics, type Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import {
   anchorNames,
@@ -277,8 +277,7 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
   const tags: { label: string; y: number; tint: string }[] = []
   const purple = '#c0a1ff',
     gold = '#ffb455',
-    cancelColor = '#b891ff',
-    reviewColor = '#b9bdc4'
+    cancelColor = '#b891ff'
   function guide(p: number, label: string, tint: string, dash: number[] = [5,4]) {
     const y = co.y(p)
     if (y < 0 || y > h) return
@@ -327,17 +326,8 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
     guide(metrics(p).entry,p.stage==='진입'?side+' 예상 평단':'예상 평단','#edf3ff',[3,4])
     guide(p.tp, '익절', up)
     guide(p.sl, '손절', down)
-    if (p.stage === '대기' || p.stage === '폐기') {
-      if (p.cancel) guide(p.cancel, '폐기' + (p.trigger === '이하' ? '↓' : '↑'), cancelColor, [4, 5])
-      if (p.deadline) {
-        const x = co.x(p.deadline)
-        if (x >= 0 && x <= w) {
-          const label = reviewDue(p) ? '재검토 필요' : '재검토 기한'
-          line(ctx, { x, y: 0 }, { x, y: h }, reviewColor + 'be', 1, [4, 5])
-          chip(ctx, label, clamp(x, 40, w - 40), h - 12, '#25272bed', reviewColor, 76)
-        }
-      }
-    }
+    if ((p.stage === '대기' || p.stage === '폐기') && p.cancel)
+      guide(p.cancel, '폐기' + (p.trigger === '이하' ? '↓' : '↑'), cancelColor, [4, 5])
   }
   if (exchange) {
     const pos = exchange.position

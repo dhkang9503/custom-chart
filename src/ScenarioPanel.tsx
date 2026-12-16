@@ -1060,7 +1060,6 @@ export default function ScenarioPanel(ctx: Props) {
                         <span>익절</span>
                         <span>손절</span>
                         <span>폐기</span>
-                        <span>재검토</span>
                       </div>
                     )}
                   </div>

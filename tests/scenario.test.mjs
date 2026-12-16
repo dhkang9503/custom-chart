@@ -84,6 +84,14 @@ test('price grouping and KST deadlines across month boundaries, manual lifecycle
     assert.equal(closed(t), ['익절', '손절', '폐기'].includes(stage))
   }
 })
+test('review reminders do not shift or widen a trade chart', () => {
+  const view = planView(trade, now, 97)
+  for (const deadline of [now - 30 * DAY, now + 30 * DAY]) {
+    const timed = { ...trade, deadline }
+    assert.deepEqual(planView(timed, now, 97), view)
+    assert.equal(reviewDue(timed, now), deadline < now)
+  }
+})
 test('a saved BCD range preserves both sets of four anchors and ordered path', () => {
   const a = [20, 40, 30, 35].map((p, i) => ({ t: now + i * DAY, p, snapped: true }))
   const b = a.map((v) => ({ ...v, t: v.t + 20 * DAY, p: v.p * 3 }))

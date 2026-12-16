@@ -211,9 +211,6 @@ header .plan-open b {
 .sc-legend span:nth-child(5)::before {
   border-color: var(--violet);
 }
-.sc-legend span:nth-child(6)::before {
-  border-color: #b9bdc4;
-}
 .sc-panel .sc-reminder,
 .sc-panel .sc-reminder label,
 .sc-panel .sc-reminder input,
