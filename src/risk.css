@@ -1,0 +1,91 @@
+.gate-risk {
+  margin: 10px 0 6px;
+  padding: 10px;
+  background: #101c2a;
+  border: 1px solid #2c4559;
+  border-radius: 10px;
+  font-size: 12px;
+  white-space: normal;
+  line-height: 1.5;
+}
+.gate-risk .risk-head,
+.gate-risk .risk-options,
+.gate-risk .risk-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.gate-risk span {
+  display: block;
+  font-size: 11px;
+  color: #acbfd5;
+  overflow-wrap: anywhere;
+}
+.gate-risk > span {
+  margin-top: 6px;
+}
+.gate-risk span[role='alert'] {
+  color: #ffb777;
+}
+.gate-risk button,
+.gate-risk label {
+  padding: 0 8px;
+  border: 1px solid #355166;
+  border-radius: 7px;
+  background: #162638;
+  font-size: 12px;
+  color: #d1e6fa;
+  min-height: 34px;
+}
+.gate-risk .risk-head > button,
+.gate-risk .risk-actions button:last-child,
+.gate-risk button[aria-pressed='true'] {
+  background: #1a4057;
+  color: #9edfff;
+  border-color: #397391;
+}
+.gate-risk .risk-head > button,
+.gate-risk label {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  font-weight: 600;
+  font-size: 14px;
+}
+.gate-risk label input {
+  width: 56px;
+  min-width: 0;
+  font-size: 16px;
+  text-align: right;
+  color: #fff;
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+.gate-risk input[type='range'] {
+  width: 100%;
+  display: block;
+  margin: 5px 0;
+  padding: 0;
+  min-height: 34px;
+  border: 0;
+  accent-color: #7fd1ff;
+  cursor: pointer;
+}
+.gate-risk .risk-options button {
+  flex: 1;
+  padding: 0 1px;
+  min-width: 0;
+  font-size: 11px;
+}
+.gate-risk .risk-actions {
+  margin-top: 10px;
+}
+.gate-risk .risk-actions button:last-child {
+  flex: 1;
+}
+.gate-risk button:disabled {
+  opacity: 0.55;
+}

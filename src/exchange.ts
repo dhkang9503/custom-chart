@@ -56,8 +56,14 @@ export const actions = {
 }
 export type ExchangeEvent = { id: string; at: number; type: keyof typeof actions }
 export type ExchangeDisplay = { visible: boolean; revision: number }
+export type RiskDefault = { percent: number; revision: number }
+export const defaultRisk = 3
+export const validRisk = (value: unknown): value is number =>
+  typeof value === 'number' && value >= 0.1 && value <= 5
+
 export type ExchangeSnapshot = {
   display?: ExchangeDisplay
+  risk?: RiskDefault
   canTrade?: boolean
   trading?: { active: Run | null; journal: RecordEntry[] }
   account: {

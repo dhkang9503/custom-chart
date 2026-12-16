@@ -74,8 +74,9 @@ def quote(plan, settings, contract, raw, account, book):
     long = plan["side"] == "LONG"
     first, last = (high, low) if long else (low, high)
     edge = entry_book(plan, book, has_position=False)
-    risk = positive(plan["risk"])
-    require(risk <= 3, "risk")
+    require(type(plan.get("risk")) in (int, float), "risk")
+    risk = dec(plan["risk"])
+    require(D("0.1") <= risk <= 5, "risk")
     count, leverage, shape = (settings[k] for k in ("count", "leverage", "shape"))
     require(type(count) is int and 1 <= count <= 100)
     require(type(leverage) is int and positive(contract["leverage_min"]) <= leverage

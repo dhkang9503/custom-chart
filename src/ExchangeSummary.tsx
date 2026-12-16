@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { ChevronDown, Eye, EyeOff, RefreshCw, Wallet, X } from 'lucide-react'
 import type { ExchangeView } from './ExchangePanel.tsx'
 import type { ExchangeSnapshot, Position } from './exchange.ts'
+import { RiskControl } from './RiskControl.tsx'
 import './exchange-summary.css'
 
 const hideKey = 'fractal.hideGateAmounts.v1'
@@ -103,7 +104,7 @@ function Account({ data }: { data: ExchangeSnapshot }) {
   )
 }
 
-// Reuse the chart's single authenticated poll. Only the display preference persists.
+// Reuse the chart's single authenticated poll. Amount visibility stays on this device.
 export function ExchangeSummary({ view }: { view: ExchangeView }) {
   const { data, issue, status, refreshing, reload } = view
   const dialog = useRef<HTMLDialogElement>(null)
@@ -197,6 +198,17 @@ export function ExchangeSummary({ view }: { view: ExchangeView }) {
                 {problem || 'Gate에서 계좌 정보를 가져오고 있어요.'}
               </div>
             )}
+            {data?.risk && (
+              <RiskControl
+                key={data.risk.revision}
+                isDefault
+                value={data.risk.percent}
+                equity={data.account.equity}
+                busy={view.savingRisk}
+                apply={view.saveRisk}
+              />
+            )}
+            {view.riskError && <div role="status" className="gate-note">{view.riskError}</div>}
             <div className="gate-foot">
               {data && (
                 <button onClick={toggleAmounts}>

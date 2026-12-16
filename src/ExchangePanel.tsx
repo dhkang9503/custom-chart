@@ -6,9 +6,10 @@ import {
   actions,
   comparePlan,
   hasAccountSummary,
-  orderPlan,
   syncProblem,
+  validRisk,
   type ExchangeDisplay,
+  type RiskDefault,
   type ExchangeSnapshot,
 } from './exchange.ts'
 import { OrderPanel, JournalRow } from './OrderPanel.tsx'
@@ -27,7 +28,7 @@ type State = {
 }
 
 // A poll started before a settings change can finish after the write.
-function latestDisplay(a?: ExchangeDisplay, b?: ExchangeDisplay) {
+function latest<T extends { revision: number }>(a?: T, b?: T) {
   return (a?.revision ?? -1) > (b?.revision ?? -1) ? a : b
 }
 
@@ -38,6 +39,8 @@ export function useExchange(enabled: boolean) {
   const overlay = !!state.data && (state.data.display?.visible ?? true)
   const [savingDisplay, setSavingDisplay] = useState(false)
   const [displayError, setDisplayError] = useState('')
+  const [savingRisk, setSavingRisk] = useState(false)
+  const [riskError, setRiskError] = useState('')
   const [refresh, tick] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
   useEffect(() => {
@@ -73,7 +76,11 @@ export function useExchange(enabled: boolean) {
         } else if (res.ok && data?.fresh === true && hasAccountSummary(data)) {
           setState((prev) => ({
             status: 'ready',
-            data: { ...data, display: latestDisplay(prev.data?.display, data.display) },
+            data: {
+              ...data,
+              display: latest<ExchangeDisplay>(prev.data?.display, data.display),
+              risk: latest<RiskDefault>(prev.data?.risk, data.risk),
+            },
           }))
           if (data.trading?.active || data.position || data.orders.length) delay = 3000
         } else {
@@ -128,14 +135,17 @@ export function useExchange(enabled: boolean) {
     setRefreshing(true)
     tick((v) => v + 1)
   }
-  async function show(visible: boolean) {
+  async function savePreference(command: ExchangeDisplay | RiskDefault) {
     const member = getMember()
-    if (!enabled || !member || !state.data || savingDisplay) return
-    setSavingDisplay(true)
-    setDisplayError('')
+    const risk = 'percent' in command
+    const resource = risk ? 'risk' : 'display'
+    const saving = risk ? setSavingRisk : setSavingDisplay
+    const report = risk ? setRiskError : setDisplayError
+    if (!enabled || !member || !state.data || (risk ? savingRisk : savingDisplay)) return
+    saving(true)
+    report('')
     try {
-      const command = { visible, revision: state.data.display?.revision ?? 0 }
-      const res = await fetch('/api/exchange/display', {
+      const res = await fetch('/api/exchange/' + resource, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         cache: 'no-store',
@@ -151,30 +161,41 @@ export function useExchange(enabled: boolean) {
         reload()
         return
       }
-      const display = result?.display
+      const value = result?.[resource]
       if (
         (!res.ok && res.status !== 409) ||
-        typeof display?.visible !== 'boolean' ||
-        !Number.isSafeInteger(display.revision)
+        !Number.isSafeInteger(value?.revision) ||
+        (risk ? !validRisk(value.percent) : typeof value.visible !== 'boolean')
       )
         throw new Error()
-      setState((prev) =>
-        prev.data
-          ? { ...prev, data: { ...prev.data, display: latestDisplay(prev.data.display, display) } }
-          : prev,
-      )
-      if (res.status === 409) setDisplayError('다른 기기에서 바꾼 최신 설정을 적용했어요.')
+      setState((prev) => {
+        if (!prev.data) return prev
+        const next = latest<ExchangeDisplay | RiskDefault>(prev.data[resource], value)
+        return { ...prev, data: { ...prev.data, [resource]: next } }
+      })
+      if (res.status === 409) report('다른 기기에서 바꾼 최신 설정을 적용했어요.')
     } catch {
-      setDisplayError('표시 설정 저장을 확인하지 못했어요. 다시 조회해 주세요.')
+      report('설정 저장을 확인하지 못했어요. 다시 조회해 주세요.')
+      reload()
     } finally {
-      setSavingDisplay(false)
+      saving(false)
     }
   }
-  return { ...state, overlay, show, savingDisplay, displayError, reload, refreshing }
+  const show = (visible: boolean) => savePreference({ visible, revision: state.data?.display?.revision ?? 0 })
+  const saveRisk = (percent: number) => savePreference({ percent, revision: state.data?.risk?.revision ?? 0 })
+  return {
+    ...state, overlay, show, savingDisplay, displayError, reload, refreshing,
+    saveRisk, savingRisk, riskError,
+  }
 }
 export type ExchangeView = ReturnType<typeof useExchange>
 
-export function ExchangePanel({ view, trade: saved }: { view: ExchangeView; trade?: Trade }) {
+export function ExchangePanel({ view, trade: saved, synced, onRisk }: {
+  view: ExchangeView
+  trade?: Trade
+  synced: boolean
+  onRisk?: (risk: number) => string
+}) {
   const data = view.data
   if (!data)
     return (
@@ -224,11 +245,9 @@ export function ExchangePanel({ view, trade: saved }: { view: ExchangeView; trad
         data={data}
         trade={trade}
         reload={view.reload}
-        key={JSON.stringify(
-          data.trading?.active
-            ? [data.trading.active.ticket, data.trading.active.revision]
-            : trade && orderPlan(trade),
-        )}
+        key={run?.ticket ?? trade?.id}
+        onRisk={onRisk}
+        synced={synced}
       />
       <div className="ex-card">
         {position ? (

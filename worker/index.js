@@ -1,4 +1,4 @@
-import { exchange, notify, readExchange, setDisplay, tradeCommand, syncExecution, unchanged } from './exchange.js'
+import { exchange, notify, readExchange, setPreference, tradeCommand, syncExecution, unchanged } from './exchange.js'
 import { ROOM_CAPACITY } from '../src/roomLimits.ts'
 import { onRequest } from '../functions/api/workspace.js'
 import { validDrawings } from './validation.js'
@@ -104,7 +104,8 @@ export class DrawingRoom {
     if (path === '/notify') return notify(this.storage, await request.json())
     if (path === '/exchange') {
       const { key, resource, command } = await request.json()
-      if (resource === 'display') return setDisplay(this.storage, await digest(key), command)
+      if (resource === 'display' || resource === 'risk')
+        return setPreference(this.storage, await digest(key), resource, command)
       if (command !== undefined)
         return tradeCommand(this.storage, this.env, await digest(key), resource, command)
       return readExchange(this.storage, this.env, await digest(key), resource)
