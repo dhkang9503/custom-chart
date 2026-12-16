@@ -23,7 +23,14 @@ GATE_SECRET_ID=custom-chart/gate-readonly
 ```
 
 - AWS Secrets Manager의 해당 JSON에 `GATE_API_KEY`, `GATE_API_SECRET`, `PROXY_SECRET`을 둡니다. 인스턴스 역할에는 이 시크릿에 한정된 읽기 권한을 부여합니다. 직접 파일로 주입하는 환경에서는 `GATE_SECRET_ID`를 생략하고 위 세 변수를 같은 환경 파일에 넣습니다. 배포에 사용하는 SSH 계정은 실행 파일을 바꿀 수 있으므로 운영 권한으로 보호합니다.
-- EC2는 `127.0.0.1:8789`에서만 수신합니다. HTTPS 리버스 프록시 또는 Cloudflare Tunnel로 `/v1/*`만 전달합니다. 요청 경로, 쿼리, 서명 헤더를 보존하고 캐싱을 끕니다. `/readyz`는 로컬 배포 확인 전용입니다. 서버와 Worker의 시각 차이는 60초 이내여야 합니다.
+- EC2는 `127.0.0.1:8789`에서만 수신합니다. 같은 EC2 호스트에 Cloudflare Tunnel 커넥터를 설치합니다. 8789 포트를 외부에 열거나 공개 도메인을 만들 필요가 없습니다. `/readyz`는 로컬 배포 확인 전용입니다. 서버와 Worker의 시각 차이는 60초 이내여야 합니다.
+
+### Cloudflare Tunnel과 Workers VPC
+
+1. [Workers VPC](https://dash.cloudflare.com/?to=/:account/workers/vpc)의 Tunnels에서 EC2의 `cloudflared` 연결 상태를 확인합니다. 커넥터는 호스트의 루프백 주소에 접근할 수 있어야 합니다. QUIC 연결을 위해 UDP 7844 아웃바운드를 허용합니다.
+2. VPC Services에서 해당 터널을 선택하고 HTTP 서비스의 대상 주소를 `127.0.0.1`, HTTP 포트를 `8789`로 설정합니다.
+3. `wrangler.jsonc`의 `vpc_services`에 `CHART_API` 바인딩과 VPC Service ID를 지정합니다. 터널 토큰과 Gate 키는 저장소에 넣지 않습니다. 다른 계정에서 배포할 때는 그 계정의 서비스 ID로 교체하세요.
+4. Worker의 조회, 주문, 상태 확인 요청은 이 바인딩으로만 전송합니다. 공개 주소로 재시도하지 않습니다. EC2에서 Worker로 보내는 이벤트는 기존 HTTPS `CHART_ORIGIN`을 사용합니다.
 
 ### Worker
 
@@ -31,11 +38,12 @@ Cloudflare Workers 런타임 시크릿으로 아래 값을 설정합니다. 빌�
 
 | 이름 | 값 |
 | --- | --- |
-| EXCHANGE_API_ORIGIN | EC2로 연결하는 HTTPS origin. 경로와 쿼리 제외 |
 | PROXY_SECRET | EC2와 동일한 랜덤 비밀값. 예를 들어 32바이트 난수를 64자리 hex로 인코딩 |
 | EXCHANGE_ROOM_ID | 연결할 기존 공유 차트의 ID 한 개 |
 
 **설정 → 비공개 작도 공유 → 공유 차트 ID**에서 확인한 값을 `EXCHANGE_ROOM_ID`에 한 번 설정합니다. 해당 차트에 연결된 최대 4개 브라우저가 계좌를 조회할 수 있습니다. 기기별 추가 등록은 필요 없습니다. 원본 키나 일회용 링크를 설정에 넣지 마세요. 거래소를 연결하기 전에도 작도와 시나리오는 계속 동작합니다.
+
+설정 후 공유 차트를 새로고침하고 **시나리오 → Gate**에서 최신 계좌 정보와 읽기 전용 상태를 확인합니다. EC2의 `/readyz`는 Gate 동기화만 확인합니다. 차트에서 조회가 되지 않으면 터널 상태, 바인딩, 차트 ID와 양쪽 서명 키가 일치하는지 확인하세요.
 
 ### 실주문 활성화
 
