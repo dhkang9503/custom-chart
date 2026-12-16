@@ -1,6 +1,7 @@
 {
   "name": "custom-chart",
   "main": "worker/index.js",
+  "keep_vars": true,
   "compatibility_date": "2025-10-01",
   "build": { "command": "node scripts/worker-build.mjs" },
   "assets": {

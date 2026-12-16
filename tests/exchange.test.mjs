@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac, createHash, randomBytes } from 'node:crypto'
 import worker, { DrawingRoom } from '../worker/index.js'
 import { readExchange, tradeCommand, syncExecution } from '../worker/exchange.js'
-import { comparePlan, hasAccountSummary } from '../src/exchange.ts'
+import { comparePlan, hasAccountSummary, syncProblem } from '../src/exchange.ts'
 
 const id = () => randomBytes(16).toString('hex')
 const digest = (value) => createHash('sha256').update(value).digest('hex')
@@ -157,18 +157,46 @@ test('account summary checks the actual position and accepts losses and optional
 
 test('stale, redirected, failed or malformed VPC responses do not reach the browser', async () => {
   const { env, storage } = setup()
-  for (const response of [
-    Response.json({ ...payload(), fresh: false }),
-    Response.json({ ...payload(), syncedAt: 0 }),
-    Response.json({ ...payload(), position: undefined }),
-    Response.json({ message: 'private error' }, { status: 401 }),
-    Response.json(payload(), { status: 307, headers: { Location: 'https://example.invalid' } }),
+  for (const [response, reason] of [
+    [Response.json({ ...payload(), fresh: false }), 'stale'],
+    [Response.json({ ...payload(), syncedAt: 0 }), 'stale'],
+    [Response.json({ ...payload(), position: undefined }), 'invalid_data'],
+    [Response.json({ error: 'stale', sensitive: key }, { status: 503 }), 'stale'],
+    [Response.json({ message: 'private error' }, { status: 401 }), 'api_denied'],
+    [Response.json({ error: 'denied' }, { status: 403 }), 'api_denied'],
+    [new Response(key, { status: 502 }), 'api_http_502'],
+    [Response.json(payload(), { status: 307, headers: { Location: 'https://example.invalid' } }), 'api_http_307'],
   ]) {
     env.CHART_API.fetch = async () => response
     const res = await readExchange(storage, env, member, 'snapshot')
     assert.equal(res.status, 503)
-    assert.deepEqual(await res.json(), { error: 'unavailable' })
+    assert.deepEqual(await res.json(), { error: 'unavailable', reason })
+    assert.ok(syncProblem(reason))
   }
+})
+
+test('only paired readers receive sanitized VPC failure categories, never raw errors', async () => {
+  const { env, data } = setup()
+  for (const [error, reason] of [
+    [new Error('ProxyError: dns_error ' + key), 'dns_error'],
+    [new Error('ProxyError: destination_ip_prohibited'), 'destination_ip_prohibited'],
+    [new Error('ProxyError: ' + key), 'vpc_error'],
+    [new DOMException(key, 'TimeoutError'), 'timeout'],
+  ]) {
+    env.CHART_API.fetch = async () => { throw error }
+    const res = await worker.fetch(request('exchange/snapshot'), env)
+    assert.equal(res.status, 503)
+    assert.deepEqual(await res.json(), { error: 'unavailable', reason })
+    assert.ok(syncProblem(reason))
+  }
+  assert.equal(syncProblem('private error ' + key), '')
+  env.CHART_API.fetch = async () => {
+    data.get('room').members = []
+    throw new Error('ProxyError: dns_error')
+  }
+  const revoked = await worker.fetch(request('exchange/snapshot'), env)
+  assert.equal(revoked.status, 403)
+  assert.deepEqual(await revoked.json(), { error: 'denied' })
 })
 
 test('missing room or proxy configuration keeps a bound service disabled', async () => {
@@ -192,7 +220,7 @@ test('no public fetch when VPC is missing or down, with legacy settings present'
   env.CHART_API = { fetch: async () => { throw Error('tunnel offline') } }
   const failed = await read()
   assert.equal(failed.status, 503)
-  assert.deepEqual(await failed.json(), { error: 'unavailable' })
+  assert.deepEqual(await failed.json(), { error: 'unavailable', reason: 'vpc_error' })
   assert.equal((await preview()).status, 503)
   assert.equal(internet.mock.callCount(), 0)
 })
