@@ -4,10 +4,9 @@ import {
   activeTrade,
   applyResult,
   checkTrade,
-  getMarket,
+  probeMarket,
   nextCheck,
   syncRecords,
-  MINUTE,
 } from '../src/watch.ts'
 import { validPlans } from '../src/scenario.ts'
 
@@ -94,37 +93,13 @@ export class DrawingRoom {
   }
 
   async fetch(request) {
-    const { action, key, ticket, revision, drawings, plans } = await request.json()
+    const { action, key, ticket, revision, drawings, plans, checkMarket, monitor } =
+      await request.json()
     const member = await digest(key)
-    if (action === 'probe') {
+    if (action === 'probe' || (action === 'read' && checkMarket === true)) {
       const room = await this.storage.get('room')
       if (!room?.members.includes(member)) return denied()
-      const end = Math.floor((Date.now() - 3500) / MINUTE) * MINUTE
-      try {
-        const bars = await getMarket(
-          'klines?symbol=BTCUSDT&interval=1m&startTime=' +
-            (end - MINUTE) +
-            '&endTime=' +
-            (end - 1) +
-            '&limit=1',
-        )
-        const ticks = await getMarket(
-          'aggTrades?symbol=BTCUSDT&startTime=' +
-            (end - 3000) +
-            '&endTime=' +
-            (end - 1) +
-            '&limit=1',
-        )
-        return reply({
-          ok: bars[0]?.[0] === end - MINUTE && ticks[0]?.T >= end - 3000 && ticks[0]?.T < end,
-          end,
-        })
-      } catch (e) {
-        return reply({
-          ok: false,
-          error: /^HTTP \d+$/.test(e.message) ? e.message : '시세 응답 없음',
-        })
-      }
+      return reply({ monitor: 1, ...(await probeMarket(Date.now())) })
     }
     const invite = typeof ticket === 'string' && token.test(ticket) ? await digest(ticket) : null
     if (
@@ -145,6 +120,7 @@ export class DrawingRoom {
       const snapshot = (status = 200) =>
         reply(
           {
+            ...(monitor === 1 ? { monitor: 1 } : {}),
             revision: r.revision,
             count: r.members.length,
             ...(r.records?.length

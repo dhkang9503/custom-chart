@@ -114,7 +114,7 @@ type Setup = { mode: 'sync' | 'map'; points: Anchors; count: number; fixed: numb
 const keyList = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
 
 export default function App() {
-  const { doc, setDoc, status, conflict, choose, count, epoch, records } = useWorkspace()
+  const { doc, setDoc, status, conflict, choose, count, epoch, records, serverWatch } = useWorkspace()
   const { period, mode, drawings, anchors, magnet } = doc
   const [reload, setReload] = useState(0)
   const feed = useMarket(reload)
@@ -1036,6 +1036,7 @@ export default function App() {
       {scenarios && (
         <ScenarioPanel
           shared={shared}
+          serverWatch={serverWatch}
           status={status}
           conflict={conflict}
           period={period}
@@ -1048,7 +1049,7 @@ export default function App() {
           save={(next) =>
             patch({
               plans: next,
-              ...(shared ? {} : { records: syncRecords(plans, next, records, Date.now()) }),
+              ...(shared && serverWatch !== false ? {} : { records: syncRecords(plans, next, records, Date.now()) }),
             })
           }
           focus={focusPlan}

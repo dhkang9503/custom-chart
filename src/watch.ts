@@ -1,4 +1,4 @@
-import { closed, type Plan, type Trade } from './scenario.ts'
+import { closed, kst, validPlans, type Plan, type Trade } from './scenario.ts'
 
 // Server-owned observation data is deliberately outside the editable plans.
 // Cursors are exclusive right boundaries, in Binance UTC milliseconds.
@@ -86,6 +86,34 @@ export async function getMarket(path: string): Promise<unknown[]> {
   if (!Array.isArray(data)) throw Error('data')
   return data
 }
+// Both diagnostics exercise the exact API used by the watcher. A quiet
+// three-second window is possible, so look for a trade in the entire minute.
+export async function probeMarket(now: number, read: Reader = getMarket) {
+  const end = floor(now - 3500)
+  const window = 'startTime=' + (end - MINUTE) + '&endTime=' + (end - 1) + '&limit=1'
+  try {
+    const bars = await read('klines?symbol=BTCUSDT&interval=1m&' + window)
+    const ticks = await read('aggTrades?symbol=BTCUSDT&' + window)
+    const bar = bars[0]
+    const tick = ticks[0] as { T: number; p: string; a: number } | undefined
+    const ok =
+      Array.isArray(bar) &&
+      bar[0] === end - MINUTE &&
+      bar[6] === end - 1 &&
+      !!tick &&
+      tick.T >= end - MINUTE &&
+      tick.T < end &&
+      Number.isSafeInteger(tick.a) &&
+      Number(tick.p) > 0
+    return { ok, end }
+  } catch (e) {
+    return {
+      ok: false,
+      error: e instanceof Error && /^HTTP \d+$/.test(e.message) ? e.message : '시세 응답 없음',
+    }
+  }
+}
+
 function observe(r: Observation, low: number, high: number, last: number) {
   r.min = Math.min(r.min ?? low, low)
   r.max = Math.max(r.max ?? high, high)
@@ -238,4 +266,25 @@ export function applyResult(plans: Plan[], r: Observation): Plan[] {
       ? { ...t, stage: '폐기', updated: r.ended! }
       : t,
   )
+}
+
+// A previous Worker may still be serving a room during a rollout. It can
+// sync plan edits but cannot store observations. Preserve the reason in the
+// existing review field as well so both devices see why the plan ended.
+export function legacyResult(plans: Plan[], r: Observation): Plan[] {
+  const updated = applyResult(plans, r)
+  if (!r.ended || updated === plans) return updated
+  const note =
+    '자동 폐기 · ' +
+    r.cause +
+    ' · ' +
+    kst(r.ended).replace('T', ' ') +
+    ' KST' +
+    (r.exit === undefined ? '' : ' · ' + r.exit)
+  const annotated = updated.map((p) =>
+    p.id === r.id && p.kind === 'trade'
+      ? { ...p, review: [p.review, note].filter(Boolean).join('\n') }
+      : p,
+  )
+  return validPlans(annotated) ? annotated : updated
 }

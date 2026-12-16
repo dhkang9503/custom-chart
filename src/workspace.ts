@@ -2,6 +2,7 @@ import {
   activeTrade,
   applyResult,
   checkTrade,
+  legacyResult,
   nextCheck,
   syncRecords,
   type Observation,
@@ -124,6 +125,48 @@ function load() {
     /* A missing device store is reported on write. */
   }
   return defaults()
+}
+
+// Replay cached history only in private mode or after a server reply
+// confirms this room has no server-side observer. Never race an alarm.
+function useDeviceWatch(
+  doc: Workspace,
+  setDoc: (next: (prev: Workspace) => Workspace) => void,
+  enabled: boolean,
+) {
+  useEffect(() => {
+    if (!enabled) return
+    const plans = doc.plans ?? []
+    const trade = activeTrade(plans)
+    if (!trade || !validPlans(plans)) return
+    const records = doc.records ?? []
+    const r = records.find((q) => q.id === trade.id)
+    if (!r) {
+      setDoc((prev) => ({ ...prev, records: syncRecords(plans, plans, records, Date.now()) }))
+      return
+    }
+    let stopped = false
+    const timer = setTimeout(
+      async () => {
+        const next = await checkTrade(trade, r, Date.now())
+        if (stopped) return
+        setDoc((prev) =>
+          prev.plans !== plans || prev.records !== records
+            ? prev
+            : {
+                ...prev,
+                plans: shared ? legacyResult(plans, next) : applyResult(plans, next),
+                records: records.map((v) => (v.id === next.id ? next : v)),
+              },
+        )
+      },
+      nextCheck(trade, r, Date.now()) - Date.now(),
+    )
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [doc.plans, doc.records, enabled])
 }
 
 function usePersonalWorkspace() {
@@ -252,40 +295,7 @@ function usePersonalWorkspace() {
     const timer = setTimeout(push, 900)
     return () => clearTimeout(timer)
   }, [doc])
-  // Private workspaces stay private. Replay from their own last successful
-  // cursor on reopen. Only paired rooms run when all browsers are closed.
-  useEffect(() => {
-    const plans = doc.plans ?? []
-    const trade = activeTrade(plans)
-    if (!trade || !validPlans(plans)) return
-    const records = doc.records ?? []
-    const r = records.find((q) => q.id === trade.id)
-    if (!r) {
-      setDoc((prev) => ({ ...prev, records: syncRecords(plans, plans, records, Date.now()) }))
-      return
-    }
-    let stopped = false
-    const timer = setTimeout(
-      async () => {
-        const next = await checkTrade(trade, r, Date.now())
-        if (stopped) return
-        setDoc((prev) =>
-          prev.plans !== plans || prev.records !== records
-            ? prev
-            : {
-                ...prev,
-                plans: applyResult(plans, next),
-                records: records.map((v) => (v.id === next.id ? next : v)),
-              },
-        )
-      },
-      nextCheck(trade, r, Date.now()) - Date.now(),
-    )
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-    }
-  }, [doc.plans, doc.records])
+  useDeviceWatch(doc, setDoc, true)
   return {
     doc,
     setDoc,
@@ -295,6 +305,7 @@ function usePersonalWorkspace() {
     epoch: 0,
     count: 0,
     records: doc.records ?? [],
+    serverWatch: false,
   }
 }
 
@@ -320,6 +331,7 @@ function useSharedWorkspace() {
   const [doc, display] = useState(initial)
   const [status, setStatus] = useState('공유 연결 중')
   const [count, setCount] = useState(original.count)
+  const [serverWatch, setServerWatch] = useState<boolean>()
   const [records, setRecords] = useState<Observation[]>(original.records ?? [])
   const [epoch, setEpoch] = useState(0)
   const [conflict, setConflict] = useState(false)
@@ -379,6 +391,19 @@ function useSharedWorkspace() {
         ...current.current,
         ...(drawingChange ? { drawings: items } : {}),
         ...(planChange ? { plans } : {}),
+        ...(planChange && !snap.monitor && !snap.records
+          ? {
+              records: syncRecords(mine, plans, current.current.records ?? [], Date.now())
+                .map((r) => {
+                  // New on this device, but registered earlier on its peer.
+                  const t = plans.find((v) => v.id === r.id)
+                  if (!t || mine.some((v) => v.id === t.id) || r.ended) return r
+                  const start = Math.min(r.start, t.created)
+                  return { ...r, start, cursor: start }
+                })
+                .filter((r) => !r.ended || r.cause !== '수동 종료'),
+            }
+          : {}),
       }
       display(current.current)
       if (drawingChange) setEpoch((e) => e + 1)
@@ -398,6 +423,9 @@ function useSharedWorkspace() {
       })
       if (stopped.current) return
       setCount(snap.count)
+      setServerWatch(
+        snap.monitor === 1 || !!snap.records || (!!base.current.records?.length && !snap.drawings),
+      )
       if (snap.drawings) setRecords(snap.records ?? [])
       else if (snap.records?.length) {
         const newer = snap.records
@@ -445,7 +473,18 @@ function useSharedWorkspace() {
     const t = window.setTimeout(sync, 300)
     return () => clearTimeout(t)
   }, [doc.drawings, doc.plans])
-  return { doc, setDoc, status, conflict, choose, epoch, count, records }
+  useDeviceWatch(doc, setDoc, serverWatch === false && !conflict && status === '공유 저장 완료')
+  return {
+    doc,
+    setDoc,
+    status,
+    conflict,
+    choose,
+    epoch,
+    count,
+    serverWatch,
+    records: serverWatch === false ? (doc.records ?? []) : records,
+  }
 }
 
 // Switching rooms reloads once so gestures, selection and undo history never cross workspaces.

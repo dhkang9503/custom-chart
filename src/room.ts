@@ -1,10 +1,11 @@
-import type { Observation } from './watch.ts'
+import { probeMarket, type Observation } from './watch.ts'
 import { validPlans, type Plan } from './scenario.ts'
 import { type Drawing, type View, DAY, SPLIT, START, PAST_END } from './model.ts'
 
 export type Member = { room: string; key: string }
 export type Snapshot = {
   revision: number
+  monitor?: number
   count: number
   records?: Observation[]
   drawings: Drawing[]
@@ -59,7 +60,7 @@ export async function requestRoom(
     cache: 'no-store',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...member, action, ...fields }),
+    body: JSON.stringify({ ...member, action, monitor: 1, ...fields }),
     signal: AbortSignal.timeout(10000),
   })
   if (result.status === 403)
@@ -153,10 +154,17 @@ export async function probeMonitor() {
     const res = await fetch('/api/drawing-room', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...member, action: 'probe' }),
+      body: JSON.stringify({ ...member, action: 'read', checkMarket: true }),
       signal: AbortSignal.timeout(20000),
     })
     const value = await res.json()
+    if (!res.ok) return '공유 서버 점검 실패 · HTTP ' + res.status
+    if (value.monitor !== 1 && value.revision) {
+      const local = await probeMarket(Date.now())
+      return local.ok
+        ? '서버 감시 대기 · 이 기기에서 1분봉과 체결 내역 수신 확인'
+        : '서버 감시 대기 · 기기 시세 확인 실패 · ' + (local.error ?? '데이터 누락')
+    }
     return value.ok
       ? '서버에서 바이낸스 1분봉과 체결 내역 수신 확인'
       : '서버 시세 확인 실패 · ' + (value.error ?? '데이터 누락')

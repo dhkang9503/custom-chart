@@ -1,6 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { checkTrade, applyResult, syncRecords, MINUTE as M, nextCheck } from '../src/watch.ts'
+import {
+  legacyResult,
+  probeMarket,
+  checkTrade,
+  applyResult,
+  syncRecords,
+  MINUTE as M,
+  nextCheck,
+} from '../src/watch.ts'
 import { validPlans, drawingFractal } from '../src/scenario.ts'
 import { DrawingRoom } from '../worker/index.js'
 const start = Date.UTC(2026, 8, 1)
@@ -165,7 +173,7 @@ test('room alarm persists automatic closure with no clients and ignores stale sa
       }),
     )
   t.mock.method(Date, 'now', () => now)
-  await send('create')
+  assert.equal((await (await send('create', { monitor: 1 })).json()).monitor, 1)
   const drawing = { id: 'one', side: 1, points: [{ p: 100, t: start }], tool: 'horizontal' }
   const payload = { revision: 1, drawings: [drawing], plans: [short] }
   assert.equal(
@@ -179,6 +187,9 @@ test('room alarm persists automatic closure with no clients and ignores stale sa
   t.mock.method(globalThis, 'fetch', async (url) =>
     Response.json(url.includes('aggTrades') ? ticks(start, [89, 79]) : [bar(start, 79)]),
   )
+  const diag = await (await send('read', { checkMarket: true })).json()
+  assert.deepEqual(diag, { monitor: 1, ok: true, end: start + M })
+  assert.equal(data.revision, 2)
   await server.alarm()
   await server.alarm()
   assert.equal(data.revision, 3)
@@ -187,4 +198,30 @@ test('room alarm persists automatic closure with no clients and ignores stale sa
   assert.equal((await send('save', { ...payload, revision: 2 })).status, 409)
   assert.deepEqual(data.drawings, [drawing])
   assert.equal((await (await send('read')).json()).records[0].original.reason, short.reason)
+})
+test('diagnostics reject an unrelated or incomplete minute and stale trades', async () => {
+  for (const [c, a] of [
+    [bar(start - M), ticks(start, [99])],
+    [bar(start), []],
+    [bar(start), ticks(start + M, [99])],
+  ]) {
+    const check = await probeMarket(start + M + 4000, async (url) =>
+      url.startsWith('klines') ? [c] : a,
+    )
+    assert.equal(check.ok, false)
+  }
+})
+
+test('legacy rooms can still share the closure and reason without losing review notes', async () => {
+  const t = { ...short, review: '기존 메모' }
+  const r = await checkTrade(t, rec(t, start + 1), start + M + 4000, async () =>
+    ticks(start + 1, [89, 78]),
+  )
+  const [plan] = legacyResult([t], r)
+  assert.equal(plan.stage, '폐기')
+  assert.equal(plan.updated, start + 2)
+  assert.match(plan.review, /기존 메모\n자동 폐기 · 폐기선 도달 · .* KST · 78/)
+  const long = { ...t, review: '가'.repeat(800) }
+  assert.equal(legacyResult([long], r)[0].review, long.review)
+  assert.equal(legacyResult([long], r)[0].stage, '폐기')
 })

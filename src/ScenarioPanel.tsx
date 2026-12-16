@@ -61,6 +61,7 @@ type Props = {
   focus: (p: Plan, applyMap?: boolean) => void
   close: () => void
   shared: boolean
+  serverWatch?: boolean
   status: string
   conflict: boolean
   fractal?: Fractal
@@ -666,7 +667,11 @@ export default function ScenarioPanel(ctx: Props) {
             ) : (
               !archive && (
                 <b>
-                  {t.stage === '대기' ? (ctx.shared ? '서버 감시' : '기기 감시') : '자동 폐기 해제'}
+                  {t.stage === '대기'
+                    ? ctx.serverWatch
+                      ? '서버 감시'
+                      : '기기 감시'
+                    : '자동 폐기 해제'}
                 </b>
               )
             )}
@@ -943,9 +948,16 @@ export default function ScenarioPanel(ctx: Props) {
                           setProbe(await probeMonitor())
                         }}
                       >
-                        서버 시세 점검
+                        시세 점검
                       </button>
-                      <small>{probe || '앱을 닫아도 1분 단위로 확인해요.'}</small>
+                      <small>
+                        {probe ||
+                          (ctx.serverWatch === undefined
+                            ? '공유 서버 확인 중'
+                            : ctx.serverWatch
+                              ? '앱을 닫아도 1분 단위로 확인해요.'
+                              : '서버 감시 대기 · 기기에서 확인하고 다시 열면 누락된 구간도 확인해요.')}
+                      </small>
                     </>
                   ) : (
                     <small>개인 차트는 다시 열면 누락된 구간을 확인해요.</small>
