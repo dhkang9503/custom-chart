@@ -95,11 +95,15 @@ class Service:
         self.write = write
         self.trading = Trading(self)
 
-    async def refresh(self):
+    async def read_snapshot(self):
         since = (self.ledger.snapshot or {}).get("syncedAt", 0) // 1000
         data = await self.gate.read(since, int(time.time()))
         self.ledger.commit(*data)
         self.healthy = True
+        return self.ledger.snapshot
+
+    async def refresh(self):
+        await self.read_snapshot()
         # Keep protecting an in-flight run even if new commands have been disabled.
         await self.trading.reconcile()
 
@@ -107,6 +111,7 @@ class Service:
         backoff = 2
         while True:
             self.wake.clear()
+            started = time.monotonic()
             try:
                 async with self.lock:
                     await self.refresh()
@@ -117,11 +122,14 @@ class Service:
                 await asyncio.sleep(backoff)
                 backoff = min(5 if self.trading.active else 60, backoff * 2)
                 continue
-            await asyncio.sleep(0.5 if self.trading.active else 2)
+            # Listen immediately for fills, including while transitioning from idle.
             try:
-                await asyncio.wait_for(self.wake.wait(), 2 if self.trading.active else 13)
+                await asyncio.wait_for(self.wake.wait(), 2.5 if self.trading.active else 15)
             except asyncio.TimeoutError:
                 pass
+            # Coalesce bursts from order, trade and position channels.
+            interval = 0.1 if self.trading.active else 2
+            await asyncio.sleep(max(0, started + interval - time.monotonic()))
 
     async def send(self, session, batch):
         stamp, nonce = str(int(time.time())), secrets.token_hex(16)

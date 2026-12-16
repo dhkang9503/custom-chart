@@ -5,6 +5,7 @@ import {
   orderPlan,
   type ExchangeSnapshot,
   type GridSettings,
+  type GuardStatus,
   type Quote,
   type Run,
   type RecordEntry,
@@ -31,12 +32,21 @@ const reasons: Record<string, string> = {
   marketable: '현재 시세에서 즉시 체결되거나 발동할 가격이에요.',
   market: 'Binance 폐기선 확인이 지연되고 있어요. Gate에서 주문을 확인해 주세요.',
   mixed: '시나리오 체결량과 실제 포지션이 달라요. Gate에서 확인해 주세요.',
-  protection: '보호 주문 확인 필요 · Gate에서 손절가와 수량을 즉시 확인하세요.',
+  protection: '전량 지정가 등록 미확인 · Gate에서 익절·손절 주문을 확인하세요.',
+  limitPending: '전량 지정가가 발동했지만 포지션이 남아 있어요. Gate에서 체결 상태를 확인하세요.',
   settling: 'Gate 종료 내역을 대조하고 있어요.',
   uncertain: '처리 결과 확인 중 · 재주문하지 말고 Gate 주문과 체결을 확인하세요.',
   unavailable: '서버에 연결할 수 없어요. 잠시 후 다시 확인해 주세요.',
   partial: '일부 주문이 거절되어 남은 진입 주문을 취소하고 있어요.',
   cancelFirst: '남은 진입 주문을 먼저 취소해 주세요.',
+}
+const guardLabels: Record<GuardStatus, string> = {
+  waiting: '첫 체결 대기',
+  checking: '등록 확인 중',
+  confirmed: '전량 지정가 확인',
+  triggered: '발동 · 체결 확인 필요',
+  unknown: '접수 여부 불명',
+  error: '등록 확인 실패',
 }
 type Preview = { ticket: string; expires: number; quote: Quote }
 type Intent = { name: string; body: Record<string, unknown>; label: string; detail: string }
@@ -110,6 +120,9 @@ function Grid({
         <span className="green">익절 {n(trade.tp)}</span>
         <span className="red">손절 {n(trade.sl)}</span>
       </div>
+      <small>
+        첫 체결 확인 후 전량 익절·손절을 등록해요. 발동가와 지정가가 같아 급변 시 체결되지 않을 수 있어요.
+      </small>
       <small>
         {trade.cancel
           ? '미체결 폐기 · Binance ' + n(trade.cancel) + ' ' + trade.trigger
@@ -231,7 +244,7 @@ function Grid({
                   settings.leverage +
                   '×' +
                   (q.previousLeverage !== settings.leverage ? '로 배율 변경' : '') +
-                  ' · 익절 ' +
+                  ' · 첫 체결 후 전량 지정가 익절 ' +
                   n(trade.tp) +
                   ' / 손절 ' +
                   n(trade.sl),
@@ -279,14 +292,25 @@ function Manage({
         <span>보유 {n(held)} BTC</span>
         <span>진입 대기 {open}건</span>
       </div>
-      <div className="ex-row">
-        <span>익절 {n(run.plan.tp)}</span>
-        <span>손절 {n(run.plan.sl)}</span>
-      </div>
+      {(['TP', 'SL'] as const).map((kind) => {
+        const state = run.protection?.[kind]
+        return (
+          <div className="ex-row" key={kind}>
+            <span>
+              {kind === 'TP' ? '익절 ' + n(run.plan.tp) : '손절 ' + n(run.plan.sl)}
+            </span>
+            <small className={state === 'confirmed' ? 'green' : undefined}>
+              {state ? guardLabels[state] : '등록 미확인'}
+            </small>
+          </div>
+        )
+      })}
       <small>
         전량 체결 예상 · 평단 {money(run.quote.average)} · 최초 손절 −{money(run.quote.loss)} USDT
       </small>
-      {!!held && <small>{run.protected ? '익절·손절 수량 확인됨' : '보호 주문 확인 중'}</small>}
+      {!!held && run.protected && (
+        <small>발동 시 보유 전량 · 현재 {n(held)} BTC · 추가 체결분 포함</small>
+      )}
       {run.warning && (
         <p className="sc-warn" role="alert">
           {reasons[run.warning]} {run.failed.length ? '거절 순번 ' + run.failed.join(', ') : ''}
@@ -359,9 +383,9 @@ function Manage({
               </div>
               <button
                 className="ex-wide"
-                disabled={!!run.pendingClose || (+tp === run.plan.tp && +sl === run.plan.sl)}
+                disabled={!run.protected || !!run.pendingClose || (+tp === run.plan.tp && +sl === run.plan.sl)}
                 onClick={() =>
-                  ask('protect', '보호 주문 변경', '전량 익절 ' + n(tp) + ' / 손절 ' + n(sl), {
+                  ask('protect', '보호 주문 변경', '전량 지정가 익절 ' + n(tp) + ' / 손절 ' + n(sl), {
                     tp: +tp,
                     sl: +sl,
                   })

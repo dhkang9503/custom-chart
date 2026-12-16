@@ -192,6 +192,7 @@ export type Quote = {
   feeBps: number
   slipBps: number
 }
+export type GuardStatus = 'waiting' | 'checking' | 'confirmed' | 'triggered' | 'unknown' | 'error'
 export type Run = {
   stage: string
   pendingClose?: string
@@ -203,6 +204,7 @@ export type Run = {
   open: string[]
   held: number
   protected: boolean
+  protection?: Record<'TP' | 'SL', GuardStatus>
   warning?: string
   stopping?: string
   failed: number[]

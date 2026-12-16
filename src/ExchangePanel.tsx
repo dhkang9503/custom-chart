@@ -271,6 +271,9 @@ export function ExchangePanel({ view, trade: saved }: { view: ExchangeView; trad
               {{ TP: '익절', SL: '손절', REDUCE: '감축', TRIGGER: '조건부', LIMIT: '지정가' }[o.kind]}{' '}
               {o.side === 'BUY' ? '매수' : o.side === 'SELL' ? '매도' : ''}{' '}
               <b>{usd(o.triggerPrice ?? o.price)}</b>
+              {o.triggerPrice !== null && (
+                <small>발동 후 {o.price === 0 ? '시장가' : '지정가 ' + usd(o.price)}</small>
+              )}
               {o.filledQuantity > 0 && <small>체결 {qty(o.filledQuantity)} BTC</small>}
             </span>
             <span>{o.closeAll ? '전량' : qty(o.remainingQuantity) + ' BTC'}</span>

@@ -12,7 +12,7 @@ from unittest.mock import patch
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 
-from gate import CONTRACT, PREFIX, Gate, sign
+from gate import CONTRACT, PREFIX, Gate, GateError, sign
 from ledger import Ledger
 from server import Service, application, signature
 from sizing import Refused, quote
@@ -43,6 +43,7 @@ class SimulatedGate(Gate):
         self.account = ACCOUNT.copy()
         self.book = BOOK.copy()
         self.entries, self.triggers, self.completed, self.fills, self.closes = [], [], [], [], []
+        self.trigger_history = {}
         self.writes = []
         self.seq = 1000
         self.reject = self.timeout = self.no_stop = False
@@ -52,6 +53,10 @@ class SimulatedGate(Gate):
         return self.seq
 
     async def get(self, endpoint, **params):
+        if endpoint.startswith("price_orders/"):
+            key = int(endpoint.split("/")[-1])
+            return deepcopy(next((o for o in self.triggers if o["id"] == key),
+                                 self.trigger_history.get(key)))
         return deepcopy({"contracts/"+CONTRACT: CONTRACT_DATA, "positions/"+CONTRACT: self.raw,
                          "accounts": self.account, "orders": self.entries, "price_orders": self.triggers,
                          "my_trades_timerange": self.fills, "orders_timerange": self.completed,
@@ -91,6 +96,7 @@ class SimulatedGate(Gate):
         if endpoint.startswith("price_orders/amend/"):
             o = next(o for o in self.triggers if o["id"] == body["order_id"])
             o["trigger"]["price"] = body["trigger_price"]
+            o["initial"]["price"] = body["price"]
             return o
         if endpoint == "orders":
             assert body["reduce_only"] and body["tif"] == "ioc" and body["price"] == "0"
@@ -193,7 +199,8 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.gate.raw["cross_leverage_limit"],"8")
         self.assertEqual([len(o[2]) for o in self.gate.writes if o[1]=="batch_orders"], [10,10,3])
         self.assertEqual(len({o["text"] for o in self.gate.entries}),23)
-        self.assertTrue(all(o["tpsl_sl_trigger_price"]=="51200" for o in self.gate.entries))
+        self.assertTrue(all(not any(k.startswith("tpsl_") for k in o) for o in self.gate.entries))
+        self.assertFalse(self.gate.triggers)
         self.init_service()
         await self.svc.refresh()
         self.assertTrue((await self.tr.execute(args))["duplicate"])
@@ -234,7 +241,10 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
         await self.manage("protect", tp=44500, sl=50800)
         await self.svc.refresh()
         self.assertTrue(self.tr.active["protected"])
-        self.assertEqual(self.gate.triggers[0]["trigger"]["price"],"50800")
+        self.assertEqual(len(self.gate.triggers), 2)
+        self.assertEqual({(o["trigger"]["price"], o["initial"]["price"]) for o in self.gate.triggers},
+                         {("50800", "50800"), ("44500", "44500")})
+        self.assertTrue(all(o["initial"]["tif"] == "gtc" for o in self.gate.triggers))
         with self.assertRaises(Refused):
             await self.manage("protect",tp=44000,sl=52000)
         rev = self.tr.active["revision"]
@@ -272,6 +282,95 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
             self.tr.market = market
             self.gate.request = old
 
+    async def test_entire_limit_on_first_partial_long_fill_followed_by_all_entries(self):
+        plan = dict(PLAN, side="LONG", low=43000, high=43130, tp=44080, sl=42650,
+                    trigger="이상", cancel=44440)
+        self.gate.book.update(lowest_ask="43340", highest_bid="43339", last="43339")
+        async def latest(params):
+            return [{"p": "43339", "T": clock(), "a": 1}]
+        self.tr.market = latest
+        args = dict(plan=plan, settings=GRID, member=ACTOR)
+        ticket = (await self.tr.preview(args))["ticket"]
+        await self.tr.execute(dict(args, ticket=ticket))
+        await self.svc.refresh()
+        self.assertEqual(self.tr.summary()["active"]["protection"], {"SL": "waiting", "TP": "waiting"})
+        self.assertFalse(self.gate.triggers)
+        self.gate.fill_entry(1)
+        await self.svc.refresh()
+        self.assertFalse(self.tr.active["protected"])
+        self.assertEqual(self.tr.active["protection"], {"SL": "checking", "TP": "checking"})
+        self.assertEqual(len(self.gate.triggers), 2)
+        ids = [order["id"] for order in self.gate.triggers]
+        for o in self.gate.triggers:
+            self.assertEqual(o["order_type"], "close-long-position")
+            price = "44080" if o["trigger"]["rule"] == 1 else "42650"
+            self.assertEqual(o["trigger"]["price"], price)
+            self.assertEqual(o["trigger"]["price_type"], 0)
+            self.assertEqual(o["initial"], dict(contract=CONTRACT, size=0, price=price,
+                                                tif="gtc", close=True, reduce_only=True))
+        self.init_service()
+        await self.svc.refresh()
+        self.assertTrue(self.tr.active["protected"])
+        self.assertEqual(self.tr.active["held"], 0.0001)
+        while self.gate.entries:
+            self.gate.fill_entry(int(self.gate.entries[0]["left"]))
+            await self.svc.refresh()
+            self.assertEqual(self.tr.active["held"], self.gate.btc(self.gate.raw["size"]))
+            self.assertEqual(self.tr.active["protection"], {"TP": "confirmed", "SL": "confirmed"})
+            self.assertEqual([o["id"] for o in self.gate.triggers], ids)
+        self.assertEqual(len([o for o in self.gate.writes if o[1] == "price_orders"]), 2)
+        self.assertEqual(self.tr.active["stage"], "진입")
+
+    async def test_flat_cancel_does_not_submit_guards(self):
+        args = await self.start()
+        await self.manage("cancel")
+        await self.svc.refresh()
+        self.assertIsNone(self.tr.active)
+        self.assertEqual(self.tr.lifecycle(args["ticket"])["cause"], "주문 취소")
+        self.assertFalse(any(write[1] == "price_orders" for write in self.gate.writes))
+
+    async def test_first_position_arrives_before_fill_history(self):
+        await self.start()
+        stale = await self.gate.read(0, int(time.time()))
+        self.gate.fill_entry(1)
+        stale[0]["position"] = self.gate.position(self.gate.raw)
+        self.svc.ledger.commit(*stale)
+        await self.tr.reconcile()
+        self.assertEqual(len(self.gate.triggers), 2)
+        self.assertEqual(len(self.gate.entries), 10)
+        self.assertNotIn("stopping", self.tr.active)
+
+    async def test_first_position_lags_fill_history(self):
+        await self.start()
+        self.gate.fill_entry(1)
+        stale = await self.gate.read(0, int(time.time()))
+        stale[0]["position"] = None
+        self.svc.ledger.commit(*stale)
+        await self.tr.reconcile()
+        self.assertEqual(len(self.gate.triggers), 2)
+        self.assertEqual(len(self.gate.entries), 10)
+        self.assertNotIn("stopping", self.tr.active)
+
+    async def test_one_leg_rejected_keeps_other_and_stops_entries(self):
+        await self.start()
+        self.gate.fill_entry(1)
+        send = self.gate.request
+        async def reject(method, endpoint, body=None, **params):
+            if endpoint == "price_orders" and body["trigger"]["rule"] == 2:
+                raise GateError(400, endpoint, "INVALID_PARAMETER")
+            return await send(method, endpoint, body, **params)
+        self.gate.request = reject
+        await self.svc.refresh()
+        self.gate.request = send
+        self.init_service()
+        await self.svc.refresh()
+        self.assertFalse(self.gate.entries)
+        self.assertEqual(len(self.gate.triggers), 1)
+        self.assertEqual(self.tr.active["protection"], {"SL": "confirmed", "TP": "error"})
+        self.assertFalse(self.tr.active["protected"])
+        with self.assertRaises(Refused):
+            await self.manage("protect", tp=44000, sl=50800)
+
     async def test_trigger_ownership_and_cleanup(self):
         args = await self.start()
         self.gate.fill_entry(1)
@@ -280,15 +379,80 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
                 order_type="close-short-order", status="open", create_time=time.time(),
                 initial=dict(contract=CONTRACT, size=1, price="0", reduce_only=True),
                 trigger=dict(rule=rule, price=price)))
+        previous = deepcopy(self.gate.triggers)
+        await self.svc.refresh()
+        self.assertFalse(self.tr.active["protected"])
         await self.svc.refresh()
         self.assertTrue(self.tr.active["protected"])
-        self.assertEqual(len(self.gate.triggers),3)
+        self.assertEqual(len(self.gate.triggers), 5)
+        for order in self.gate.triggers[3:]:
+            self.assertEqual(order["order_type"], "close-short-position")
+            self.assertEqual(order["initial"]["price"], "51200" if order["trigger"]["rule"] == 1 else "44750")
         self.gate.settle("-3.2")
         for _ in range(3):
             await self.svc.refresh()
         self.assertFalse(self.gate.entries)
-        self.assertEqual([g["me_order_id"] for g in self.gate.triggers],[999])
-        self.assertEqual(self.tr.lifecycle(args["ticket"])["stage"],"손절")
+        self.assertEqual(self.gate.triggers, previous)
+        self.assertEqual(self.tr.lifecycle(args["ticket"])["stage"], "손절")
+
+    async def test_wrong_execution_price_never_counts_as_protection(self):
+        await self.start()
+        self.gate.fill_entry(2)
+        await self.svc.refresh()
+        self.gate.triggers[0]["initial"]["price"] = "0"
+        await self.svc.refresh()
+        self.assertFalse(self.tr.active["protected"])
+        self.assertEqual(self.tr.active["protection"], {"SL": "error", "TP": "confirmed"})
+        self.assertEqual(self.tr.active["warning"], "protection")
+        self.assertFalse(self.gate.entries)
+        self.assertEqual(len(self.gate.triggers), 2)
+
+    async def test_triggered_resting_limit_stops_entries_without_duplicate(self):
+        await self.start()
+        self.gate.fill_entry(2)
+        await self.svc.refresh()
+        await self.svc.refresh()
+        fired = self.gate.triggers.pop(0)
+        self.gate.trigger_history[fired["id"]] = dict(fired, status="finished", finish_as="succeeded", trade_id=777)
+        for _ in range(3):
+            await self.svc.refresh()
+        self.assertFalse(self.gate.entries)
+        self.assertEqual(len(self.gate.triggers), 1)
+        self.assertEqual(self.tr.active["warning"], "limitPending")
+        self.assertEqual(self.tr.active["protection"], {"SL": "triggered", "TP": "confirmed"})
+        self.assertFalse(self.tr.active["protected"])
+
+    async def test_only_confirmed_expiration_rearms_missing_leg(self):
+        await self.start()
+        self.gate.fill_entry(2)
+        await self.svc.refresh()
+        old = self.gate.triggers.pop(1)
+        self.gate.trigger_history[old["id"]] = dict(old, status="finished", finish_as="expired")
+        await self.svc.refresh()
+        self.assertEqual(self.tr.active["protection"], {"SL": "confirmed", "TP": "checking"})
+        self.assertEqual(len(self.gate.triggers), 2)
+        self.assertNotEqual(self.gate.triggers[1]["id"], old["id"])
+        await self.svc.refresh()
+        self.assertTrue(self.tr.active["protected"])
+
+    async def test_lost_guard_ack_does_not_resubmit_or_claim_foreign_order(self):
+        await self.start()
+        self.gate.fill_entry(2)
+        send = self.gate.request
+        async def lose(method, endpoint, body=None, **params):
+            reply = await send(method, endpoint, body, **params)
+            if endpoint == "price_orders" and body["trigger"]["rule"] == 1:
+                raise asyncio.TimeoutError()
+            return reply
+        self.gate.request = lose
+        await self.svc.refresh()
+        self.assertFalse(self.gate.entries)
+        self.init_service()
+        with patch("trading.clock", return_value=clock()+60000):
+            await self.svc.refresh()
+        self.assertFalse(self.tr.active["protected"])
+        self.assertEqual(self.tr.active["protection"], {"SL": "unknown", "TP": "confirmed"})
+        self.assertEqual(len(self.gate.triggers), 2)
 
     async def test_protection_failure_stops_accumulation(self):
         await self.start()

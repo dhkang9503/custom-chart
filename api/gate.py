@@ -197,6 +197,8 @@ class Gate:
             "tag": str(item.get("text", "")), "parentId": parent,
             "side": side, "kind": purpose, "reduceOnly": reduce,
             "closeAll": bool(closing and size == 0 and not parent),
+            "orderType": kind, "timeInForce": item.get("tif"),
+            "triggerBasis": int(trigger.get("price_type", 0)) if trigger else None,
             "price": number(item["price"]), "triggerPrice": number(trigger["price"]) if trigger else None,
             "triggerRule": rule, "quantity": quantity, "remainingQuantity": remaining,
             "filledQuantity": round(quantity - remaining, 12), "at": ms(raw["create_time"]),
