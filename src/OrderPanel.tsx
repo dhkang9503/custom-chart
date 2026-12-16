@@ -29,7 +29,9 @@ const reasons: Record<string, string> = {
   contract: '계약 정보를 확인할 수 없어요.',
   minimum: '최소 주문 수량 미달이에요. 분할 수나 정리 비율을 조절해 주세요.',
   balance: '주문 가능 잔고가 부족해요.',
-  marketable: '현재 시세에서 즉시 체결되거나 발동할 가격이에요.',
+  marketable: '변경할 익절가나 손절가가 이미 발동 조건에 도달했어요.',
+  stopReached: 'Gate 현재가 또는 진입 호가가 이미 손절선에 도달했어요.',
+  targetReached: 'Gate 현재가가 이미 익절선에 도달했어요.',
   market: 'Binance 폐기선 확인이 지연되고 있어요. Gate에서 주문을 확인해 주세요.',
   mixed: '시나리오 체결량과 실제 포지션이 달라요. Gate에서 확인해 주세요.',
   protection: '전량 지정가 등록 미확인 · Gate에서 익절·손절 주문을 확인하세요.',
@@ -169,19 +171,29 @@ function Grid({
         </label>
       </fieldset>
       <small>매집 초입부터 안쪽 순서 · 증거금은 순자산의 최대 20%</small>
+      <small>호가와 겹치는 지정가는 즉시 체결될 수 있어요. 남은 수량은 해당 지정가에 대기합니다.</small>
       <button disabled={busy} className="ex-wide" onClick={request}>
         {preview ? '다시 계산' : '주문 미리보기'}
       </button>
       {preview && q && (
         <>
           <div className="ex-row">
-            <strong>전량 체결 예상</strong>
+            <strong>지정가 기준 예상</strong>
             <span>
               {q.mode === 'CROSS' ? '교차' : '격리'}{' '}
               {q.previousLeverage !== settings.leverage ? q.previousLeverage + '× → ' : ''}
               {settings.leverage}×
             </span>
           </div>
+          {q.immediateCount > 0 && (
+            <div className="sc-warn" role="status">
+              <strong>즉시 체결 가능 {q.immediateCount}/{q.orders.length}건 · 최대 {n(q.immediateQuantity)} BTC</strong>
+              <small>
+                Gate 최우선 {trade.side === 'LONG' ? '매도' : '매수'} 호가 {n(q.bestPrice)} 기준 ·
+                호가와 잔량에 따라 달라지며 테이커 수수료가 적용될 수 있어요.
+              </small>
+            </div>
+          )}
           <div className="ex-row">
             <span>예상 평단</span>
             <b>{n(q.average)}</b>
@@ -249,6 +261,9 @@ function Grid({
                   settings.leverage +
                   '×' +
                   (q.previousLeverage !== settings.leverage ? '로 배율 변경' : '') +
+                  (q.immediateCount > 0
+                    ? ' · 미리보기 호가에서 ' + q.immediateCount + '건 즉시 체결 가능'
+                    : ' · 호가 변동 시 즉시 체결 가능') +
                   ' · 첫 체결 후 전량 지정가 익절 ' +
                   n(trade.tp) +
                   ' / 손절 ' +

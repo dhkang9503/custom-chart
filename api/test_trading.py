@@ -170,7 +170,7 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
         def calc(plan=PLAN, grid=GRID, contract=CONTRACT_DATA):
             return quote(plan, grid, contract, POSITION, ACCOUNT, BOOK)
         for long in [True, False]:
-            p = dict(PLAN, side="LONG", low=42100, high=42300, tp=45800, sl=41300) if long else PLAN
+            p = dict(PLAN, side="LONG", low=42100, high=42300, tp=46500, sl=41300) if long else PLAN
             for shape in ("flat", "up", "down"):
                 q = calc(p, dict(GRID, shape=shape, count=4))
                 prices = [float(o["price"]) for o in q["orders"]]
@@ -181,13 +181,81 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(q["margin"], 690*.2)
                 self.assertGreater(q["loss"], abs(q["average"]-p["sl"]) * q["quantity"])
         for plan, grid in [(dict(PLAN, risk=3.1), GRID), (PLAN, dict(GRID, count=101)),
-                           (dict(PLAN, high=48670.1), GRID), (dict(PLAN, low=44000), GRID),
+                           (dict(PLAN, high=48670.1), GRID), (dict(PLAN, tp=46000), GRID),
                            (PLAN, dict(GRID, count=100)), (PLAN,dict(GRID,leverage=200))]:
             with self.assertRaises(Refused):
                 calc(plan, grid)
         q = calc(contract=dict(CONTRACT_DATA, enable_decimal=True, order_size_min="0.1"))
         self.assertGreater(q["quantity"], 0)
         self.assertTrue(all(Decimal(o["price"]) % Decimal(".1") == 0 for o in q["orders"]))
+
+    def test_long_and_short_immediate_limits_keep_original_prices_and_sizes(self):
+        long = dict(PLAN, side="LONG", low=43000, high=43130, tp=44080, sl=42650)
+        for plan, field, cases in [
+            (long, "lowest_ask", [(43300,0), (43130,1), (43065,5), (43000,10), (42900,10)]),
+            (PLAN, "highest_bid", [(46000,0), (48670,1), (48810,5), (48950,10), (49000,10)]),
+        ]:
+            baseline = None
+            for price, count in cases:
+                book = dict(BOOK, last=str(price), **{field: str(price)})
+                q = quote(plan, GRID, CONTRACT_DATA, POSITION, ACCOUNT, book)
+                self.assertEqual(q["immediateCount"], count)
+                self.assertAlmostEqual(q["immediateQuantity"], sum(o["quantity"] for o in q["orders"][:count]))
+                baseline = baseline or q["orders"]
+                self.assertEqual(q["orders"], baseline)
+            for level, reason in [("sl","stopReached"), ("tp","targetReached")]:
+                book = dict(BOOK, last=str(plan[level]), **{field: str(plan[level])})
+                with self.assertRaisesRegex(Refused, reason):
+                    quote(plan, GRID, CONTRACT_DATA, POSITION, ACCOUNT, book)
+
+    async def test_price_crossing_during_preview_does_not_block_long_entries(self):
+        plan = dict(PLAN, side="LONG", low=43000, high=43130, tp=44080, sl=42650,
+                    trigger="이상", cancel=44440)
+        self.gate.book.update(lowest_ask="43210", highest_bid="43209", last="43210")
+        async def latest(params):
+            return [{"p": "42980", "T": clock(), "a": 1}]
+        self.tr.market = latest
+        args = dict(plan=plan, settings=GRID, member=ACTOR)
+        preview = await self.tr.preview(args)
+        self.assertEqual(preview["quote"]["immediateCount"], 0)
+        self.gate.book.update(lowest_ask="42980", highest_bid="42979", last="42980")
+        await self.tr.execute(dict(args, ticket=preview["ticket"]))
+        self.assertEqual(self.tr.active["quote"]["immediateCount"], 10)
+        self.assertEqual([o["price"] for o in self.gate.entries],
+                         [o["price"] for o in preview["quote"]["orders"]])
+        self.assertTrue(all(o["tif"] == "gtc" and int(o["size"]) > 0 for o in self.gate.entries))
+        self.assertFalse(self.gate.triggers)
+
+    async def test_no_entry_if_stop_reached_after_preview(self):
+        args = await self.preview()
+        self.gate.book.update(highest_bid="51200", lowest_ask="51201", last="51200")
+        with self.assertRaisesRegex(Refused, "stopReached"):
+            await self.tr.execute(args)
+        self.assertFalse(self.gate.writes)
+
+    async def test_immediate_fills_protected_across_batches_with_delayed_history(self):
+        self.gate.account.update(total="10000", available="8000")
+        self.gate.book.update(highest_bid="49000", lowest_ask="49001", last="49000")
+        send = self.gate.request
+        protection_seen = []
+        async def take(method, endpoint, body=None, **params):
+            result = await send(method, endpoint, body, **params)
+            if endpoint == "batch_orders":
+                protection_seen.append(len(self.gate.triggers))
+                for o in result:
+                    self.gate.fill_entry(abs(int(o["size"])))
+                    o.update(status="finished", finish_as="filled", left="0")
+                self.gate.fills.clear()
+                self.gate.completed.clear()
+            return result
+        self.gate.request = take
+        await self.start(count=23)
+        await self.svc.refresh()
+        self.assertEqual(protection_seen, [0, 2, 2])
+        self.assertEqual(self.tr.active["held"], self.tr.active["quote"]["quantity"])
+        self.assertTrue(self.tr.active["protected"])
+        self.assertEqual(len(self.gate.triggers), 2)
+        self.assertFalse(self.tr.active.get("warning"))
 
     async def test_confirm_bound_to_originator_plan_and_fresh_account(self):
         args = await self.preview()

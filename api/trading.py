@@ -5,7 +5,7 @@ import secrets
 import time
 
 from gate import CONTRACT, GateError, oid
-from sizing import Refused, dec, fmt, positive, quote, require, validate_levels
+from sizing import Refused, dec, entry_book, fmt, positive, quote, require, validate_levels
 
 
 def clock():
@@ -151,12 +151,15 @@ class Trading:
         require(s and s["member"] == args["member"] and s["plan"] == args["plan"], "stale")
         if s["state"] != "preview":
             return {"accepted": True, "duplicate": True}
-        require(s.get("guardMode") == "entire_limit" and clock() < s["expires"], "stale")
+        require(s.get("guardMode") == "entire_limit" and "immediateCount" in s["quote"]
+                and clock() < s["expires"], "stale")
         plan, settings, q = s["plan"], s["settings"], s["quote"]
         fresh = await self.calculate(plan, settings)
         require(all(q[k] == fresh[k] for k in ("orders", "mode", "previousLeverage", "feeBps",
                                                "tick", "mult", "step")), "stale")
         require(clock() < s["expires"], "stale")
+        # A change of spread cannot change a single submitted limit or size.
+        s["quote"] = fresh
         now = clock()
         # Persist intent BEFORE the first exchange mutation. A crash can never resubmit an entry.
         s.update(state="active", stage="대기", started=now, cursor=now, orders={}, guards={},
@@ -184,17 +187,34 @@ class Trading:
             self.service.wake.set()
         return {"accepted": True, "warning": s.get("warning"), "failed": s["failed"]}
 
+    async def before_next_batch(self, s, offset):
+        # All previous contracts must still be either resting or held. If an
+        # earlier batch crossed the book, verify both exits before adding more.
+        expected = sum(dec(o["quantity"]) for o in s["quote"]["orders"][:offset])
+        for _ in range(3):
+            snap = await self.service.read_snapshot()
+            opened, guards, pending, filled = self.identify(s, snap)
+            pos = snap["position"]
+            held = dec(pos["quantity"]) if pos else dec(0)
+            require(not s.get("mixed") and not s.get("stopping") and
+                    (not pos or pos["side"] == s["plan"]["side"]), "mixed")
+            require(len(snap["orders"]) == len(opened) + len(guards), "mixed")
+            resting = sum(dec(o["remainingQuantity"]) for o in opened)
+            if pending or filled != held or held + resting != expected:
+                continue
+            if pos and not await self.protect(s, guards, pos):
+                require(not s.get("stopping"), "protection")
+                continue
+            book = (await self.gate.get("tickers", contract=CONTRACT))[0]
+            entry_book(s["plan"], book)
+            return
+        raise Refused("stale")
+
     async def submit(self, s):
         orders = s["quote"]["orders"]
         for offset in range(0, len(orders), 10):
             if offset:
-                # A stop or a cancellation may have happened during a prior chunk.
-                # Never add another batch on a disappearing or partially filled grid.
-                live = await self.gate.pages("orders", status="open")
-                listed = {oid(o["id"]) for o in live}
-                previous = {v["id"] for v in s["orders"].values()}
-                require(listed == previous and all(dec(o["left"]) == dec(o["size"]) for o in live),
-                        "stale")
+                await self.before_next_batch(s, offset)
             require(clock() < s["expires"], "stale")
             batch = []
             for i, row in enumerate(orders[offset:offset+10], offset):
@@ -211,6 +231,9 @@ class Trading:
                 if result["succeeded"]:
                     require(result.get("text", order["text"]) == order["text"])
                     item["id"] = oid(result["id"])
+                    if (result.get("status") == "finished" and result.get("finish_as") == "filled"
+                            and result.get("left") is not None and dec(result["left"]) == 0):
+                        item["filledOnSubmit"] = True
                 else:
                     item["rejected"] = True
                     s["failed"].append(item["index"] + 1)
@@ -244,14 +267,19 @@ class Trading:
                    f["side"] == opening for f in trades):
                 s["mixed"] = True
         filled = sum((dec(f["quantity"]) for f in fills), dec(0))
-        by_order = sum((dec(known[i].get("filledQuantity", known[i].get("filled", 0)))
-                        for i in ids if i in known), dec(0))
+        by_order = dec(0)
+        for item in s["orders"].values():
+            order = known.get(item.get("id"), {})
+            if item.get("filledOnSubmit"):
+                by_order += dec(s["quote"]["orders"][item["index"]]["quantity"])
+            else:
+                by_order += dec(order.get("filledQuantity", order.get("filled", 0)))
         total = max(filled, by_order, dec(s.get("filled", 0)))
         s["filled"] = float(total)
         if fills:
             s["first"] = fills[0]["at"]
         pending = [v for v in s["orders"].values() if not v.get("rejected")
-                   and not v.get("cancelledEmpty") and v.get("id") not in known]
+                   and not v.get("cancelledEmpty") and not v.get("filledOnSubmit") and v.get("id") not in known]
         return opened, guards, pending, total
 
     @staticmethod
