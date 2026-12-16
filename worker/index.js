@@ -222,7 +222,7 @@ export class DrawingRoom {
           break
         case 'unlink':
           if (r.execution) return snapshot(409)
-          // An older tab cannot confirm removing a third member it hasn't seen.
+          // An older tab cannot confirm removing members it hasn't seen.
           if (r.members.length !== (expectedCount ?? 2)) return snapshot(409)
           r.members = [member]
           delete r.invite

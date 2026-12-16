@@ -46,7 +46,6 @@ function setup() {
   }
   const env = {
     EXCHANGE_ROOM_ID: room,
-    EXCHANGE_DEVICE_IDS: member,
     PROXY_SECRET: id() + id(),
     EXCHANGE_API_ORIGIN: 'https://api.invalid',
     ROOMS: {
@@ -75,10 +74,12 @@ function webhook(env, events, delta = 0) {
   })
 }
 
-test('a shared chart invitation alone does not grant account access', async () => {
+test('an unused invitation, a different room or a revoked key cannot read the account', async () => {
   const { env, data } = setup()
   const get = (args, headers) => worker.fetch(request('exchange/snapshot', args, headers), env)
-  assert.equal((await get({ key: peer, room })).status, 403)
+  const ticket = id()
+  await worker.fetch(request('drawing-room', { room, key, action: 'invite', ticket }), env)
+  assert.equal((await get({ key: ticket, room })).status, 403)
   assert.equal((await get({ key, room: id() })).status, 403)
   assert.equal((await get({ key, room }, { Origin: 'https://evil.invalid' })).status, 403)
   assert.equal((await worker.fetch(request('exchange/orders/new'), env)).status, 404)
@@ -221,32 +222,91 @@ async function liveRoom() {
   const t = plan()
   data.get('room').plans = [t]
   env.TRADE_SECRET = id() + id()
-  env.TRADE_DEVICE_IDS = member
   storage.setAlarm = async (v) => data.set('alarm', v)
   storage.deleteAlarm = async () => data.delete('alarm')
   storage.getAlarm = async () => data.get('alarm')
   storage.delete = async (k) => data.delete(k)
   return { env, data, storage, t }
 }
-test('writes require a distinct secret and device allowlist, not just snapshot access', async () => {
-  const { env, storage, t } = await liveRoom()
+test('trading requires a distinct secret, API enablement and current room membership', async () => {
+  const { env, data, storage, t } = await liveRoom()
   const input = { plan: t, settings: { count: 5, shape: 'flat', leverage: 10 } }
   const submit = () => worker.fetch(request('exchange/preview', { key, room, command: input }), env)
-  env.TRADE_DEVICE_IDS = digest(peer)
-  assert.equal((await submit()).status, 403)
-  assert.equal(
-    (await worker.fetch(request('exchange/preview', { key: peer, room, command: input }), env))
-      .status,
-    403,
-  )
-  env.TRADE_DEVICE_IDS = member
-  env.TRADE_SECRET = env.PROXY_SECRET
-  assert.equal((await submit()).status, 403)
-  const snap = await readExchange(storage, env, member, 'snapshot', async () =>
-    Response.json({ ...payload(), enabled: true }),
-  )
-  assert.equal((await snap.json()).canTrade, false)
+  const canTrade = async (enabled) => {
+    const res = await readExchange(storage, env, member, 'snapshot', async () =>
+      Response.json({ ...payload(), enabled }),
+    )
+    return (await res.json()).canTrade
+  }
+  assert.equal(await canTrade(false), false)
+  assert.equal(await canTrade(true), true)
+  for (const secret of [undefined, 'short', env.PROXY_SECRET]) {
+    env.TRADE_SECRET = secret
+    assert.equal((await submit()).status, 403)
+    assert.equal(await canTrade(true), false)
+  }
+  env.TRADE_SECRET = id() + id()
   assert.equal((await worker.fetch(request('exchange/execute', { key, room }), env)).status, 403)
+  const outsider = id()
+  for (const resource of ['preview', 'execute', 'manage']) {
+    for (const auth of [{ room, key: outsider }, { room: id(), key }]) {
+      const req = request('exchange/' + resource, { ...auth, command: input })
+      assert.equal((await worker.fetch(req, env)).status, 403)
+    }
+  }
+  data.get('room').members = [digest(peer)]
+  assert.equal((await submit()).status, 403)
+})
+
+test('four paired browsers can each save a plan and trade a plan from another browser', async (ctx) => {
+  const { env, data, t } = await liveRoom()
+  const keys = [key, peer, id(), id()]
+  const send = (key, path, args = {}) =>
+    worker.fetch(request(path, { room, key, ...args }), env)
+  const draw = (key, action, fields) => send(key, 'drawing-room', { action, ...fields })
+  for (const next of keys.slice(2)) {
+    const ticket = id()
+    assert.equal((await draw(key, 'invite', { ticket })).status, 200)
+    assert.equal((await draw(next, 'join', { ticket })).status, 200)
+  }
+  const calls = []
+  ctx.mock.method(globalThis, 'fetch', async (url, options) => {
+    const path = new URL(url).pathname
+    if (path === '/v1/snapshot') return Response.json({ ...payload(), enabled: true })
+    const command = JSON.parse(options.body)
+    calls.push({ path, member: command.member })
+    if (path === '/v1/preview')
+      return Response.json({ ticket: id(), expires: Date.now() + 45000, quote: { orders: [{}] } })
+    return Response.json({ accepted: true })
+  })
+  for (const [index, author] of keys.entries()) {
+    const operator = keys[(index + 1) % keys.length]
+    const snap = await send(operator, 'exchange/snapshot')
+    assert.equal((await snap.json()).canTrade, true)
+    const saved = { ...t, tp: t.tp + index }
+    const res = await draw(author, 'save', {
+      revision: data.get('room').revision, drawings: [], plans: [saved],
+    })
+    assert.equal(res.status, 200)
+    const shared = await (await draw(operator, 'read')).json()
+    assert.equal(shared.count, 4)
+    assert.deepEqual(shared.plans, [saved])
+    const command = { plan: shared.plans[0], settings: { count: 5, leverage: 10, shape: 'flat' } }
+    const preview = await send(operator, 'exchange/preview', { command })
+    assert.equal(preview.status, 200)
+    const { ticket } = await preview.json()
+    assert.deepEqual(calls.at(-1), { path: '/v1/preview', member: digest(operator) })
+    const execute = (who) => send(who, 'exchange/execute', { command: { plan: saved, ticket } })
+    assert.equal((await execute(author)).status, 409)
+    if (index === keys.length - 1) {
+      assert.equal((await execute(operator)).status, 200)
+      assert.equal((await execute(operator)).status, 409)
+      const manage = { ticket, revision: 1, action: 'cancel' }
+      assert.equal((await send(author, 'exchange/manage', { command: manage })).status, 200)
+      assert.deepEqual(calls.at(-1), { path: '/v1/manage', member: digest(author) })
+    }
+  }
+  assert.equal(calls.filter((c) => c.path === '/v1/execute').length, 1)
 })
 
 test('preview, execution lock, request signature, stale edits and private journal isolation', async () => {
