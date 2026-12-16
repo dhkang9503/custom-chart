@@ -545,6 +545,24 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.gate.entries), 10)
         self.assertNotIn("stopping", self.tr.active)
 
+    async def test_legacy_rejections_are_visible_without_reposting_or_exposing_payloads(self):
+        await self.start()
+        self.gate.fill_entry(1)
+        await self.manage("cancel")
+        self.tr.active["rejectedGuards"] = {"SL": "other", "TP": "INVALID_PARAM_VALUE"}
+        self.tr.save(self.tr.active)
+        self.init_service()
+        before = len(self.gate.writes)
+        for _ in range(3):
+            await self.svc.refresh()
+        summary = self.tr.summary()["active"]
+        self.assertEqual(summary["guardErrors"], {"TP": "INVALID_PARAM_VALUE", "SL": "GATE_REJECTED"})
+        self.assertEqual(len(self.gate.writes), before)
+        self.assertNotIn("guardErrors", self.tr.lifecycle(summary["ticket"]))
+        exc = GateError(400, "price_orders", "private", "bad size; private=1234")
+        self.assertEqual(exc.fields, ["size"])
+        self.assertNotIn("private", str(exc))
+
     async def test_one_leg_rejected_keeps_other_and_stops_entries(self):
         await self.start()
         self.gate.fill_entry(1)
@@ -561,6 +579,7 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.gate.entries)
         self.assertEqual(len(self.gate.triggers), 1)
         self.assertEqual(self.tr.active["protection"], {"SL": "confirmed", "TP": "error"})
+        self.assertEqual(self.tr.summary()["active"]["guardErrors"], {"TP": "400 · INVALID_PARAMETER"})
         self.assertFalse(self.tr.active["protected"])
         with self.assertRaises(Refused):
             await self.manage("protect", tp=44000, sl=50800)

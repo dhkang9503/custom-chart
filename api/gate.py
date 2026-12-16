@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import math
+import re
 import time
 from decimal import Decimal
 from urllib.parse import urlencode
@@ -20,16 +21,29 @@ READ_ROUTES = {"contracts", "accounts", "positions", "orders", "price_orders",
 ERROR_LABELS = {"INVALID_KEY", "INVALID_SIGNATURE", "IP_FORBIDDEN", "READ_ONLY",
                 "REQUEST_EXPIRED", "MISSING_REQUIRED_HEADER", "INVALID_PARAM_VALUE",
                 "INVALID_PARAMETER", "INVALID_CREDENTIALS", "FORBIDDEN", "ACCOUNT_LOCKED",
-                "USER_NOT_FOUND", "POSITION_NOT_FOUND", "ORDER_NOT_FOUND", "TOO_MANY_REQUESTS", "UNAUTHORIZED"}
+                "USER_NOT_FOUND", "POSITION_NOT_FOUND", "ORDER_NOT_FOUND", "TOO_MANY_REQUESTS", "UNAUTHORIZED",
+                "INVALID_ARGUMENT", "INVALID_REQUEST_BODY", "INVALID_REQUEST", "INVALID_ORDER_TYPE",
+                "INVALID_PRICE", "INVALID_SIZE", "INVALID_ORDER_SIZE", "INVALID_TRIGGER_PRICE",
+                "CONTRACT_NOT_FOUND", "POSITION_EMPTY", "POSITION_CLOSED", "ORDER_SIZE_TOO_SMALL",
+                "ORDER_SIZE_TOO_LARGE", "PRICE_TOO_HIGH", "PRICE_TOO_LOW", "INSUFFICIENT_AVAILABLE",
+                "AUTO_INVALID_PARAM", "AUTO_ORDER_EXCEED", "AUTO_TRIGGER_PRICE_LESS_LAST",
+                "AUTO_TRIGGER_PRICE_LARGER_LAST", "ORDER_POC_IMMEDIATE", "REDUCE_EXCEEDED"}
 
 
 class GateError(RuntimeError):
-    def __init__(self, status, endpoint, label):
+    def __init__(self, status, endpoint, label, message=None):
         super().__init__(f"Gate HTTP {status}")
         route = endpoint.split("/", 1)[0]
         self.route = route if route in READ_ROUTES else "other"
         self.status = status
         self.label = label if isinstance(label, str) and label in ERROR_LABELS else "other"
+        # Only fixed field names may appear in diagnostics. Never store a raw response.
+        self.fields = []
+        if endpoint == "price_orders" and isinstance(message, str):
+            words = set(re.findall(r"[a-z_]+", message.lower()))
+            self.fields = sorted(words & {"order_type", "strategy_type", "price_type", "trigger",
+                                          "rule", "expiration", "tif", "price", "size", "amount",
+                                          "reduce_only", "close", "position", "contract", "json"})
 
 
 def sign(secret, message):
@@ -91,7 +105,8 @@ class Gate:
                 if (response.status == 404 and endpoint == "positions/" + CONTRACT
                         and label == "POSITION_NOT_FOUND"):
                     return {"contract": CONTRACT, "size": 0}
-                raise GateError(response.status, endpoint, label)
+                raise GateError(response.status, endpoint, label,
+                                error.get("message") if isinstance(error, dict) else None)
             return await response.json() if response.status != 204 else {}
 
     async def pages(self, endpoint, **params):

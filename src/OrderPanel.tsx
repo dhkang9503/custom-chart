@@ -59,6 +59,16 @@ type Preview = { ticket: string; expires: number; quote: Quote }
 type Intent = { name: string; body: Record<string, unknown>; label: string; detail: string }
 const when = (x: number) => kst(x).replace('T', ' ') + ' KST'
 
+function GuardErrors({ errors }: { errors?: Run['guardErrors'] }) {
+  if (!errors?.SL && !errors?.TP) return null
+  return (
+    <div className="sc-warn">
+      {errors.SL && <small>손절 등록 거절 · {errors.SL}</small>}
+      {errors.TP && <small>익절 등록 거절 · {errors.TP}</small>}
+    </div>
+  )
+}
+
 export function JournalRow({ item }: { item: RecordEntry }) {
   const r = item.result
   return (
@@ -81,6 +91,7 @@ export function JournalRow({ item }: { item: RecordEntry }) {
         </>
       )}
       <small>{when(item.ended)}</small>
+      <GuardErrors errors={item.guardErrors} />
     </div>
   )
 }
@@ -331,6 +342,7 @@ function Manage({
       {!!held && run.protected && (
         <small>발동 시 보유 전량 · 현재 {n(held)} BTC · 추가 체결분 포함</small>
       )}
+      <GuardErrors errors={run.guardErrors} />
       {run.warning && (
         <p className="sc-warn" role="alert">
           {reasons[run.warning]} {run.failed.length ? '거절 순번 ' + run.failed.join(', ') : ''}
