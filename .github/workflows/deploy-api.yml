@@ -1,0 +1,80 @@
+name: Gate API
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'api/**'
+      - '.github/workflows/deploy-api.yml'
+      - 'worker/exchange.js'
+      - 'worker/index.js'
+      - 'src/OrderPanel.tsx'
+      - 'src/ScenarioPanel.tsx'
+      - 'src/watch.ts'
+      - 'src/exchange.css'
+      - 'src/exchange.ts'
+      - 'src/ExchangePanel.tsx'
+      - 'tests/exchange.test.mjs'
+  push:
+    branches: [main]
+    paths:
+      - 'api/**'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version-file: .node-version
+      - name: Test offline Gate adapter and order lifecycle
+        run: |
+          bash -n api/deploy.sh
+          python -m pip install -r api/requirements.txt
+          python -m unittest discover -s api -v
+      - run: npm ci
+      - run: node_modules/.bin/tsc --noEmit
+      - run: npm test
+      - run: node_modules/.bin/vite build
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: chart-api-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install only the API and wait for the first Gate sync
+        shell: bash
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          LOGIN: ${{ secrets.EC2_USER }}
+          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.EC2_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$LOGIN" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$work/key"
+          printf '%s\n' "$HOST_KEYS" > "$work/known_hosts"
+          release="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          git archive --format=tar "$GITHUB_SHA:api" | ssh -T -i "$work/key" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$work/known_hosts" -o ConnectTimeout=15 "$LOGIN@$HOST" \
+            "set -eu; umask 077; mkdir -p .local/share/chart-api/releases; cd .local/share/chart-api/releases; mkdir '$release'; cd '$release'; tar -xf -; bash deploy.sh"

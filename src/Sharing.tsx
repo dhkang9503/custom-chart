@@ -23,6 +23,7 @@ export default function Sharing({
   const [link, setLink] = useState(incoming ?? '')
   const [generated, show] = useState('')
   const [busy, wait] = useState(false)
+  const [fingerprint, identify] = useState('')
   const [message, note] = useState('')
   const [joining, join] = useState(incoming !== undefined)
   const [confirm, ask] = useState<'unlink' | 'import'>()
@@ -203,6 +204,17 @@ export default function Sharing({
                   취소
                 </button>
               )}
+              {member && <details>
+                <summary>거래소 조회 기기 등록 정보</summary>
+                <p>조회 권한은 공유와 별개예요. 아래 값은 Cloudflare 설정에만 사용하세요.</p>
+                <input aria-label="공유 차트 ID" readOnly value={member.room} onFocus={e=>e.currentTarget.select()} />
+                {fingerprint
+                  ? <input aria-label="조회 기기 ID" readOnly value={fingerprint} onFocus={e=>e.currentTarget.select()} />
+                  : <button className="option" onClick={async()=>{
+                    const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(member.key))
+                    identify(Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join(''))
+                  }}>조회 기기 ID 표시</button>}
+              </details>}
               {status === '연결 권한 없음' && (
                 <button className="option" onClick={() => join(true)}>
                   새 연결 링크로 참여

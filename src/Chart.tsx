@@ -1,3 +1,4 @@
+import type { ExchangeSnapshot } from './exchange.ts'
 import type { Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointer } from 'react'
@@ -38,6 +39,7 @@ export type Cursor = {
 }
 type Props = {
   plans?: Plan[]
+  exchange?: ExchangeSnapshot
   preview?: Point[]
   side: Side
   data: Candle[]
@@ -138,6 +140,7 @@ export default function Chart(props: Props) {
     render(canvas.current!, {
       co,
       plans: props.plans,
+      exchange: props.exchange,
       preview: props.preview,
       step,
       bars,

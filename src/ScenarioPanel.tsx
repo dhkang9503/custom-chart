@@ -1,4 +1,7 @@
 import { activeTrade, isLive, type Observation } from './watch.ts'
+import { JournalRow } from './OrderPanel.tsx'
+import { orderPlan } from './exchange.ts'
+import { ExchangePanel, type ExchangeView } from './ExchangePanel.tsx'
 import { probeMonitor } from './room.ts'
 import { useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -52,6 +55,7 @@ export type PickTask = {
   done: (points: Point[]) => void
 }
 type Props = {
+  exchange: ExchangeView
   docked: boolean
   hiddenDock: boolean
   ratio?: number
@@ -88,7 +92,7 @@ const mapDescription = (f: Fractal) =>
     .join(' → ')
 const visibility = (hide: boolean) => (hide ? <EyeOff /> : <Eye />)
 const rightSide = (trade: Trade) => (trade.side === 'LONG' ? 'green' : 'red')
-const cancelRule = (t: Trade) => t.cancel ? money(t.cancel) + ' ' + t.trigger : '없음'
+const cancelRule = (t: Trade) => (t.cancel ? money(t.cancel) + ' ' + t.trigger : '없음')
 function Ratio({ trade: t }: { trade: Trade }) {
   const { entry, ratio, gainPct, lossPct } = metrics(t)
   return (
@@ -115,11 +119,13 @@ function EditorForm({
   ctx,
   editor,
   back,
+  openGate,
   commit,
 }: {
   ctx: Props
   editor: Editor
   back: () => void
+  openGate: () => void
   commit: (p: Plan, remove?: boolean) => string
 }) {
   const { original: o, kind } = editor
@@ -247,14 +253,16 @@ function EditorForm({
       </div>
     )
   }
-  function submit() {
+  function submit(gate = false) {
     const issue = problem(plan)
     if (issue) {
       report(issue)
       return
     }
     const now = Date.now()
-    report(commit({ ...plan, created: o?.created ?? now, updated: now }))
+    const error = commit({ ...plan, created: o?.created ?? now, updated: now })
+    report(error)
+    if (!error && gate) openGate()
   }
   const parents = ctx.plans.filter(
     (p): p is Macro => p.kind === 'macro' && (!p.archived || p.id === fields.parent),
@@ -447,8 +455,9 @@ function EditorForm({
                 </label>
               </div>
               <p>
-                매집 구간보다 폐기 가격에 먼저 닿으면 자동 폐기해요. 매집 구간에 먼저 닿으면
-                체결 확인을 기다려요. 거래소 주문은 직접 취소해야 해요.
+                매집 구간보다 폐기 가격에 먼저 닿으면 자동 폐기해요. 매집 구간에 먼저 닿으면 체결
+                확인을 기다려요. Gate 실행 시 실제 체결 전까지 폐기선을 감시하고 연결된 주문을
+                취소해요.
               </p>
             </div>
             <div className="sc-block sc-reminder">
@@ -516,6 +525,19 @@ function EditorForm({
             <button type="button" onClick={back}>
               취소
             </button>
+            {!macro &&
+              fields.stage === '대기' &&
+              ctx.exchange.data?.canTrade &&
+              !ctx.exchange.data.trading?.active && (
+                <button
+                  type="button"
+                  className="sc-add"
+                  disabled={ctx.conflict}
+                  onClick={() => submit(true)}
+                >
+                  저장 후 주문 설정
+                </button>
+              )}
             <button className="sc-primary" type="submit" disabled={ctx.conflict}>
               <Check />
               {o ? '수정 저장' : '시나리오 저장'}
@@ -531,12 +553,14 @@ export default function ScenarioPanel(ctx: Props) {
   const { plans, hidden, muted, visible, focus } = ctx
   const live = activeTrade(plans)
   const latestAuto = ctx.records
-    .filter((v) => v.ended && v.cause && v.cause !== '수동 종료')
+    .filter((v) => v.ended && (v.cause === '폐기선 도달' || v.cause === '기한 만료'))
     .sort((a, b) => b.ended! - a.ended!)[0]
   const [probe, setProbe] = useState('')
   const dialog = useRef<HTMLDialogElement>(null)
   const [editor, edit] = useState<Editor>()
   const [archive, showArchive] = useState(false)
+  const [gateTab, showGate] = useState(false)
+  const gate = gateTab && ctx.exchange.status !== 'off'
   const [error, report] = useState('')
   useLayoutEffect(() => {
     const el = dialog.current!
@@ -559,6 +583,13 @@ export default function ScenarioPanel(ctx: Props) {
     const found = plans.find((v) => v.id === p.id)
     if (JSON.stringify(found) !== JSON.stringify(old))
       return '다른 기기에서 변경했어요. 목록에서 다시 열어 주세요.'
+    if (
+      p.kind === 'trade' &&
+      found?.kind === 'trade' &&
+      ctx.records.some((r) => r.id === p.id && r.executing) &&
+      (remove || JSON.stringify(orderPlan(found)) !== JSON.stringify(orderPlan(p)))
+    )
+      return 'Gate 주문 진행 중이에요. 주문 변경은 Gate 탭을 이용하세요.'
     if (p.kind === 'macro') {
       const children = plans.filter((v) => v.kind === 'trade' && v.parent === p.id)
       if (remove && children.length) return '연결된 단기 시나리오의 연결을 먼저 해제해 주세요.'
@@ -618,7 +649,10 @@ export default function ScenarioPanel(ctx: Props) {
   }
   function trade(t: Trade) {
     const r = ctx.records.find((v) => v.id === t.id)
-    const held = t.stage === '대기' && r?.touched
+    const held = !r?.executing && t.stage === '대기' && r?.touched
+    const journal = ctx.exchange.data?.trading?.journal.find(
+      (item) => item.planId === t.id && item.result,
+    )
     const due = reviewDue(t)
     const parent = plans.find((m) => m.id === t.parent)
     return (
@@ -675,9 +709,23 @@ export default function ScenarioPanel(ctx: Props) {
             )}
           </div>
         )}
+        {!archive && ctx.exchange.data?.canTrade && (r?.executing || t.stage === '대기') && (
+          <button
+            className="ex-launch"
+            onClick={() => {
+              showGate(true)
+              report('')
+            }}
+          >
+            {r?.executing ? 'Gate 주문 관리' : 'Gate 분할 주문 설정'} <ChevronRight />
+          </button>
+        )}
+        {archive && journal && <JournalRow item={journal} />}
         {r && (
           <div className="sc-watch">
-            {held ? (
+            {r.executing ? (
+              <strong>Gate 주문 관리 중</strong>
+            ) : held ? (
               <strong>매집 구간 도달 · 체결 확인 필요</strong>
             ) : (
               !archive && (
@@ -706,15 +754,17 @@ export default function ScenarioPanel(ctx: Props) {
               <p className="sc-warn">
                 {r.cause}
                 {r.exit !== undefined
-                  ? ' · ' +
-                    (r.cause === '폐기선 도달' ? '도달가 ' : '마지막 관측가 ') +
-                    money(r.exit)
+                  ? ' · ' + (r.cause === '폐기선 도달' ? '도달가 ' : '마지막 관측가 ') + money(r.exit)
                   : ''}
               </p>
             )}
-            {archive && r.cause && r.cause !== '수동 종료' && (
-              <p>거래소 주문은 별도로 확인해 주세요.</p>
-            )}
+            {archive &&
+              r.cause &&
+              r.cause !== '수동 종료' &&
+              r.cause !== 'Gate 종료' &&
+              !ctx.exchange.data?.trading?.journal.some((v) => v.planId === t.id) && (
+                <p>거래소 주문은 별도로 확인해 주세요.</p>
+              )}
             <small>
               등록 {stamp(r.start)} ·{' '}
               {r.ended
@@ -761,6 +811,7 @@ export default function ScenarioPanel(ctx: Props) {
         <div className="sc-tail">
           <select
             aria-label={t.title + ' 진행 상태'}
+            disabled={r?.executing}
             value={t.stage}
             onChange={(e) =>
               report(
@@ -875,7 +926,10 @@ export default function ScenarioPanel(ctx: Props) {
               {ctx.shared ? ctx.status : '개인 차트'}
             </span>
           )}
-          <button aria-label={ctx.docked ? '시나리오 패널 접기' : '시나리오 닫기'} onClick={ctx.close}>
+          <button
+            aria-label={ctx.docked ? '시나리오 패널 접기' : '시나리오 닫기'}
+            onClick={ctx.close}
+          >
             {ctx.docked ? <PanelRightClose /> : <X />}
           </button>
         </div>
@@ -883,13 +937,20 @@ export default function ScenarioPanel(ctx: Props) {
           <p className="sc-error">동시 수정 충돌 · 설정에서 유지할 버전을 선택해 주세요.</p>
         )}
         {editor ? (
-          <EditorForm ctx={ctx} editor={editor} back={back} commit={update} />
+          <EditorForm
+            ctx={ctx}
+            editor={editor}
+            back={back}
+            commit={update}
+            openGate={() => showGate(true)}
+          />
         ) : (
           <>
             <div className="sc-tabs">
               <button
-                aria-pressed={!archive}
+                aria-pressed={!gate && !archive}
                 onClick={() => {
+                  showGate(false)
                   showArchive(false)
                   report('')
                 }}
@@ -897,152 +958,173 @@ export default function ScenarioPanel(ctx: Props) {
                 진행 중 <b>{count}</b>
               </button>
               <button
-                aria-pressed={archive}
+                aria-pressed={!gate && archive}
                 onClick={() => {
+                  showGate(false)
                   showArchive(true)
                   report('')
                 }}
               >
                 종료 기록 <b>{plans.length - count}</b>
               </button>
-              {!archive && !!count && (
+              {ctx.exchange.status !== 'off' && (
+                <button
+                  className="ex-tab"
+                  aria-pressed={gate}
+                  onClick={() => {
+                    showGate(true)
+                    report('')
+                  }}
+                >
+                  Gate{ctx.exchange.status === 'error' ? ' !' : ''}
+                </button>
+              )}
+              {!gate && !archive && !!count && (
                 <button onClick={() => visible(allHidden ? [] : hidden, !allHidden)}>
                   {visibility(allHidden)}
                   {allHidden ? '모두 표시' : '모두 숨기기'}
                 </button>
               )}
             </div>
-            <div className="sc-scroll" key={String(archive)}>
-              {archive && !!done.length && (
-                <div className="sc-summary">
-                  <b>
-                    익절 {wins} · 손절 {done.length - wins}
-                  </b>
-                  <span>승률 {((wins * 100) / done.length).toFixed(1)}%</span>
-                  <small>폐기 제외 · 수동 기록 기준</small>
-                </div>
-              )}
-              {!archive && !live && latestAuto && (
-                <button className="sc-result" onClick={() => showArchive(true)}>
-                  <span>
-                    최근 자동 폐기 · {latestAuto.cause} · {stamp(latestAuto.ended!)} KST
-                  </span>
-                  <ChevronRight />
-                </button>
-              )}
-              {!view.length && (
-                <div className="sc-empty">
-                  <div>
-                    <Route />
+            {gate ? (
+              <div className="sc-scroll" key="gate">
+                <ExchangePanel view={ctx.exchange} trade={live} />
+              </div>
+            ) : (
+              <div className="sc-scroll" key={String(archive)}>
+                {archive && !!done.length && (
+                  <div className="sc-summary">
+                    <b>
+                      익절 {wins} · 손절 {done.length - wins}
+                    </b>
+                    <span>승률 {((wins * 100) / done.length).toFixed(1)}%</span>
+                    <small>폐기 제외 · 종료 기록 기준</small>
                   </div>
-                  <h3>{archive ? '아직 종료한 계획이 없어요' : '큰 흐름부터 타점까지'}</h3>
-                  {archive ? (
-                    <p>익절·손절·폐기한 단기 계획과 종료한 전체 시나리오가 여기에 남아요.</p>
-                  ) : (
-                    <p>
-                      전체 시나리오에 예상 경로와 근거를 남기고
-                      <br />
-                      지금 유효한 단기 계획 하나를 연결해 보세요.
-                    </p>
-                  )}
-                  {!archive && (
-                    <div className="sc-legend">
-                      <span>예상 경로</span>
-                      <span>매집</span>
-                      <span>익절</span>
-                      <span>손절</span>
-                      <span>폐기</span>
-                      <span>재검토</span>
-                    </div>
-                  )}
-                </div>
-              )}
-              {!archive && plans.filter(isLive).length > 1 && (
-                <p className="sc-warn">
-                  기존 단기가 여러 개라 감시를 보류했어요. 하나만 남기고 나머지는 종료해 주세요.
-                </p>
-              )}
-              {tradeFirst ? (
-                <>
-                  {!!trades.length && (
-                    <section className="sc-current">
-                      <h3>단기 시나리오</h3>
-                      {trades.map(trade)}
-                    </section>
-                  )}
-                  {!!macros.length && (
-                    <details className="sc-overview" open={!live}>
-                      <summary>
-                        <ChevronRight /> 전체 시나리오 <small>{macros.length}</small>
-                      </summary>
-                      {macros.map(macro)}
-                    </details>
-                  )}
-                </>
-              ) : (
-                <>
-                  {macros.map(macro)}
-                  {trades.filter((t) => !macros.some((m) => m.id === t.parent)).map(trade)}
-                </>
-              )}
-              {!!trades.length && (
-                <p className="sc-tip">
-                  미체결 폐기선 도달만 자동으로 기록해요. 체결·익절·손절은 직접 변경해요. 거래소 주문은
-                  취소되지 않아요.
-                </p>
-              )}
-              {!archive && (
-                <div className="sc-check">
-                  {ctx.shared ? (
-                    <>
-                      <button
-                        disabled={probe === '확인 중'}
-                        onClick={async () => {
-                          setProbe('확인 중')
-                          setProbe(await probeMonitor())
-                        }}
-                      >
-                        시세 점검
-                      </button>
-                      <small>
-                        {probe ||
-                          (ctx.serverWatch === undefined
-                            ? '공유 서버 확인 중'
-                            : ctx.serverWatch
-                              ? '서버가 1분마다 확인해요. 수신이 지연되면 앱을 다시 열 때 확인해요.'
-                              : '서버 감시 대기 · 기기에서 확인하고 다시 열면 누락된 구간도 확인해요.')}
-                      </small>
-                    </>
-                  ) : (
-                    <small>개인 차트는 다시 열면 누락된 구간을 확인해요.</small>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="sc-bottom">
-              {error && (
-                <p className="sc-error" role="alert">
-                  {error}
-                </p>
-              )}
-              <div className="sc-actions">
-                <button className="sc-add" onClick={() => open({ kind: 'macro' })}>
-                  <Route />
-                  전체 추가
-                </button>
-                {live ? (
-                  <button className="sc-primary" onClick={() => focus(live)}>
-                    <Crosshair />
-                    진행 단기 보기
-                  </button>
-                ) : (
-                  <button className="sc-primary" onClick={() => open({ kind: 'trade' })}>
-                    <MapPin />
-                    단기 추가
+                )}
+                {!archive && !live && latestAuto && (
+                  <button className="sc-result" onClick={() => showArchive(true)}>
+                    <span>
+                      최근 자동 폐기 · {latestAuto.cause} · {stamp(latestAuto.ended!)} KST
+                    </span>
+                    <ChevronRight />
                   </button>
                 )}
+                {!view.length && (
+                  <div className="sc-empty">
+                    <div>
+                      <Route />
+                    </div>
+                    <h3>{archive ? '아직 종료한 계획이 없어요' : '큰 흐름부터 타점까지'}</h3>
+                    {archive ? (
+                      <p>익절·손절·폐기한 단기 계획과 종료한 전체 시나리오가 여기에 남아요.</p>
+                    ) : (
+                      <p>
+                        전체 시나리오에 예상 경로와 근거를 남기고
+                        <br />
+                        지금 유효한 단기 계획 하나를 연결해 보세요.
+                      </p>
+                    )}
+                    {!archive && (
+                      <div className="sc-legend">
+                        <span>예상 경로</span>
+                        <span>매집</span>
+                        <span>익절</span>
+                        <span>손절</span>
+                        <span>폐기</span>
+                        <span>재검토</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {!archive && plans.filter(isLive).length > 1 && (
+                  <p className="sc-warn">
+                    기존 단기가 여러 개라 감시를 보류했어요. 하나만 남기고 나머지는 종료해 주세요.
+                  </p>
+                )}
+                {tradeFirst ? (
+                  <>
+                    {!!trades.length && (
+                      <section className="sc-current">
+                        <h3>단기 시나리오</h3>
+                        {trades.map(trade)}
+                      </section>
+                    )}
+                    {!!macros.length && (
+                      <details className="sc-overview" open={!live}>
+                        <summary>
+                          <ChevronRight /> 전체 시나리오 <small>{macros.length}</small>
+                        </summary>
+                        {macros.map(macro)}
+                      </details>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    {macros.map(macro)}
+                    {trades.filter((t) => !macros.some((m) => m.id === t.parent)).map(trade)}
+                  </>
+                )}
+                {!!trades.length && (
+                  <p className="sc-tip">
+                    Gate에서 실행한 시나리오는 체결과 종료를 자동 기록해요. 직접 등록한 외부 주문은
+                    별도로 관리해 주세요.
+                  </p>
+                )}
+                {!archive && (
+                  <div className="sc-check">
+                    {ctx.shared ? (
+                      <>
+                        <button
+                          disabled={probe === '확인 중'}
+                          onClick={async () => {
+                            setProbe('확인 중')
+                            setProbe(await probeMonitor())
+                          }}
+                        >
+                          시세 점검
+                        </button>
+                        <small>
+                          {probe ||
+                            (ctx.serverWatch === undefined
+                              ? '공유 서버 확인 중'
+                              : ctx.serverWatch
+                                ? '서버가 1분마다 확인해요. 수신이 지연되면 앱을 다시 열 때 확인해요.'
+                                : '서버 감시 대기 · 기기에서 확인하고 다시 열면 누락된 구간도 확인해요.')}
+                        </small>
+                      </>
+                    ) : (
+                      <small>개인 차트는 다시 열면 누락된 구간을 확인해요.</small>
+                    )}
+                  </div>
+                )}
               </div>
-            </div>
+            )}
+            {!gate && (
+              <div className="sc-bottom">
+                {error && (
+                  <p className="sc-error" role="alert">
+                    {error}
+                  </p>
+                )}
+                <div className="sc-actions">
+                  <button className="sc-add" onClick={() => open({ kind: 'macro' })}>
+                    <Route />
+                    전체 추가
+                  </button>
+                  {live ? (
+                    <button className="sc-primary" onClick={() => focus(live)}>
+                      <Crosshair />
+                      진행 단기 보기
+                    </button>
+                  ) : (
+                    <button className="sc-primary" onClick={() => open({ kind: 'trade' })}>
+                      <MapPin />
+                      단기 추가
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </>
         )}
       </div>

@@ -85,6 +85,7 @@ import {
   type Period,
   type Mode,
 } from './model.ts'
+import { useExchange } from './ExchangePanel.tsx'
 import { useMarket } from './market.ts'
 import { DockDivider, useScenarioDock } from './scenarioDock.tsx'
 import { ROOM_CAPACITY } from './roomLimits.ts'
@@ -120,6 +121,7 @@ export default function App() {
   const { period, mode, drawings, anchors, magnet } = doc
   const [reload, setReload] = useState(0)
   const feed = useMarket(reload)
+  const exchange = useExchange(shared && status !== '연결 권한 없음')
   const [cursor, setCursor] = useState<Cursor>()
   const [expanded, setExpanded] = useState<Side>()
   const dock = useScenarioDock()
@@ -572,6 +574,7 @@ export default function App() {
       <Chart
         key={side}
         plans={side === 1 ? shown : undefined}
+        exchange={side === 1 && exchange.overlay ? exchange.data : undefined}
         focusPlan={
           side === 1 && featured
             ? { title: featured.title, exit: () => highlight(undefined) }
@@ -1067,6 +1070,7 @@ export default function App() {
       {dock.open && <DockDivider {...dock} />}
       {(scenarios || dock.wide) && (
         <ScenarioPanel
+          exchange={exchange}
           docked={dock.wide}
           hiddenDock={dock.wide && !dock.open}
           ratio={dock.ratio}

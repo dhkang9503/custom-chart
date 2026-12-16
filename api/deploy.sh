@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Run as the dedicated unprivileged account, in a newly extracted release.
+set -euo pipefail
+umask 077
+root="$HOME/.local/share/chart-api"
+unit="$HOME/.config/systemd/user/chart-api.service"
+release="$(pwd -P)"
+[[ "$(dirname "$release")" == "$root/releases" && -f server.py && -f chart-api.service ]]
+[[ -r "$HOME/.config/chart-api.env" ]]
+export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+exec 9>"$root/deploy.lock"
+flock -w 30 9
+python3 -m venv .venv
+.venv/bin/python -m pip install --disable-pip-version-check -r requirements.txt
+.venv/bin/python -m unittest discover -v
+mkdir -p "$(dirname "$unit")"
+previous="$(readlink "$root/current" || true)"
+select_release() {
+  ln -sfn "$1" "$root/.new"
+  mv -Tf "$root/.new" "$root/current"
+  install -m 600 "$1/chart-api.service" "$unit"
+  systemctl --user daemon-reload
+}
+rollback() {
+  trap - ERR
+  set +e
+  if [[ -n "$previous" ]]; then
+    echo "Readiness failed. Restoring the previous release." >&2
+    select_release "$previous"
+    systemctl --user restart chart-api.service
+  else
+    systemctl --user disable --now chart-api.service
+    rm -f "$root/current" "$unit"
+    systemctl --user daemon-reload
+  fi
+  exit 1
+}
+set -E
+trap rollback ERR
+select_release "$release"
+systemctl --user enable chart-api.service
+systemctl --user restart chart-api.service
+for _ in {1..40}; do
+  if systemctl --user is-active --quiet chart-api.service && \
+     curl --fail --silent --max-time 2 http://127.0.0.1:8789/readyz | grep -q '"ready": true'; then
+    trap - ERR
+    echo "Gate sync ready."
+    exit 0
+  fi
+  sleep 2
+done
+rollback
