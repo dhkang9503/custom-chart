@@ -128,6 +128,8 @@ export async function setPreference(storage, member, resource, input) {
   return storage.transaction(async (tx) => {
     if (!(await tx.get('room'))?.members.includes(member)) return denied()
     const risk = resource === 'risk'
+    if (risk && input?.action === 'read')
+      return response({ risk: (await tx.get('gate-risk')) ?? initialRisk })
     const valid = risk ? validRisk(input?.percent) : typeof input?.visible === 'boolean'
     if (!valid || !Number.isSafeInteger(input.revision) || input.revision < 0)
       return response({ error: 'invalid' }, 400)
