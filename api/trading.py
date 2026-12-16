@@ -220,7 +220,7 @@ class Trading:
                 require(not s.get("stopping"), "protection")
                 continue
             book = (await self.gate.get("tickers", contract=CONTRACT))[0]
-            entry_book(s["plan"], book)
+            entry_book(s["plan"], book, has_position=pos is not None)
             return
         raise Refused("stale")
 
@@ -653,7 +653,7 @@ class Trading:
             require(retry and args.get("id") == "+".join(retry), "guardConflict")
             require(args.get("tp") == s["plan"]["tp"] and args.get("sl") == s["plan"]["sl"], "stale")
             book = (await self.gate.get("tickers", contract=CONTRACT))[0]
-            entry_book(s["plan"], book)
+            entry_book(s["plan"], book, has_position=True)
             s.pop("warning", None)
             s["protected"] = await self.protect(s, guards, pos, retry)
             self.save(s)

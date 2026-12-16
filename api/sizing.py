@@ -44,15 +44,18 @@ def validate_levels(plan, tick):
     return low, high, tp, sl
 
 
-def entry_book(plan, book):
-    # GTC may take liquidity up to the original limit. The two exit triggers
-    # still need to be on the correct sides of Gate's last trade.
+def entry_book(plan, book, *, has_position):
     long = plan["side"] == "LONG"
     current = positive(book["last"])
     edge = positive(book["lowest_ask"] if long else book["highest_bid"])
     sl, tp = positive(plan["sl"]), positive(plan["tp"])
     require(min(current, edge) > sl if long else max(current, edge) < sl, "stopReached")
-    require(current < tp if long else current > tp, "targetReached")
+    # A resting grid has no TP yet. Its pre-fill invalidation price is
+    # independent of the exit target. Keep the TP check for a live position
+    # or a marketable limit if the last trade and best quote disagree.
+    marketable = edge <= positive(plan["high"]) if long else edge >= positive(plan["low"])
+    if has_position or marketable:
+        require(current < tp if long else current > tp, "targetReached")
     return edge
 
 
@@ -70,7 +73,7 @@ def quote(plan, settings, contract, raw, account, book):
     low, high, tp, sl = validate_levels(plan, tick)
     long = plan["side"] == "LONG"
     first, last = (high, low) if long else (low, high)
-    edge = entry_book(plan, book)
+    edge = entry_book(plan, book, has_position=False)
     risk = positive(plan["risk"])
     require(risk <= 3, "risk")
     count, leverage, shape = (settings[k] for k in ("count", "leverage", "shape"))
