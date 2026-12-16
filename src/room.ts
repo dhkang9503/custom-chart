@@ -51,9 +51,38 @@ export function splitInvite(input: string) {
     throw Error('연결 링크가 올바르지 않아요.')
   return { room, ticket }
 }
+function postRoom(member: Member, action: string, fields: object = {}) {
+  return fetch('/api/drawing-room', {
+    method: 'POST',
+    cache: 'no-store',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ room: member.room, key: member.key, action, monitor: 1, ...fields }),
+    signal: AbortSignal.timeout(10000),
+  })
+}
+
+export async function issueInvite(member: Member) {
+  const result = await postRoom(member, 'invite').catch(() => {
+    throw Error('연결 링크 발급 응답이 없어요. 네트워크를 확인하고 다시 시도해 주세요.')
+  })
+  const body = result.headers.get('Content-Type')?.includes('application/json')
+    ? await result.json().catch(() => null)
+    : null
+  if (result.status === 409 && body?.error === 'room_full')
+    throw Error('모든 자리가 찼어요. 연결된 브라우저 수를 확인해 주세요.')
+  if (result.status === 403 && body?.error === 'not_member')
+    throw Error('이 브라우저의 연결이 해제됐어요. 연결된 다른 기기에서 새 링크를 만들어 주세요.')
+  if (result.status === 403)
+    throw Error('링크 발급 요청이 거부됐어요(403). 새로고침 후에도 계속되면 다른 연결 기기에서 만들어 주세요.')
+  if (!result.ok || typeof body?.ticket !== 'string' || !valid.test(body.ticket))
+    throw Error('연결 링크를 받지 못했어요. 다시 만들어 주세요.')
+  return location.origin + '/#join=' + member.room + '.' + body.ticket
+}
+
 export async function requestRoom(
   member: Member,
-  action: 'create' | 'join' | 'invite' | 'expireInvite' | 'unlink' | 'read' | 'save' | 'backfill',
+  action: 'create' | 'join' | 'expireInvite' | 'unlink' | 'read' | 'save' | 'backfill',
   fields: {
     backfill?: Backfill
     ticket?: string
@@ -63,14 +92,7 @@ export async function requestRoom(
     plans?: Plan[]
   } = {},
 ) {
-  const result = await fetch('/api/drawing-room', {
-    method: 'POST',
-    cache: 'no-store',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...member, action, monitor: 1, ...fields }),
-    signal: AbortSignal.timeout(10000),
-  })
+  const result = await postRoom(member, action, fields)
   if (result.status === 403)
     throw Error(
       action === 'join'

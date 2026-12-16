@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import worker, { DrawingRoom } from '../worker/index.js'
 import { validDrawings } from '../worker/validation.js'
-import { reconcile, splitInvite } from '../src/room.ts'
+import { issueInvite, reconcile, splitInvite } from '../src/room.ts'
 
 const a = 'a'.repeat(32),
   b = 'b'.repeat(32),
@@ -42,6 +42,57 @@ const item = (id, p) => ({
 const x = item('one', 100),
   y = item('two', 200),
   z = item('one', 101)
+
+test('server issues a one-use fourth link to any connected browser and keeps it out of snapshots', async () => {
+  const { state, send } = store()
+  await send(a, 'create')
+  for (const key of [b, c]) {
+    await send(a, 'invite', { ticket })
+    await send(key, 'join', { ticket })
+  }
+  const pc = '4'.repeat(32)
+  const outsider = await send(pc, 'invite')
+  assert.equal(outsider.status, 403)
+  assert.deepEqual(await outsider.json(), { error: 'not_member' })
+  const original = await (await send(a, 'read')).json()
+  assert.equal(original.count, 3)
+  const response = await send(b, 'invite')
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('cache-control'), /no-store/)
+  const first = await response.json()
+  assert.deepEqual(Object.keys(first), ['ticket'])
+  assert.match(first.ticket, /^[a-f0-9]{32}$/)
+  assert.ok(!JSON.stringify(state()).includes(first.ticket))
+  assert.deepEqual(await (await send(a, 'read')).json(), original)
+  const second = await (await send(c, 'invite')).json()
+  assert.notEqual(first.ticket, second.ticket)
+  assert.equal((await send(pc, 'join', first)).status, 403)
+  assert.equal((await send(pc, 'join', second)).status, 200)
+  assert.equal(state().invite, undefined)
+  const full = await send(a, 'invite')
+  assert.equal(full.status, 409)
+  assert.deepEqual(await full.json(), { error: 'room_full' })
+  assert.equal((await send('5'.repeat(32), 'join', second)).status, 403)
+})
+
+test('the invite client distinguishes a full room, a revoked key and a non-app rejection', async (ctx) => {
+  const member = { room, key: a }
+  const cases = [
+    [Response.json({ error: 'not_member' }, { status: 403 }), /연결이 해제/],
+    [Response.json({ error: 'room_full' }, { status: 409 }), /자리가 찼어요/],
+    [new Response('Forbidden', { status: 403 }), /발급 요청이 거부/],
+    [Response.json({ ticket: 'invalid' }), /받지 못했어요/],
+  ]
+  for (const [result, pattern] of cases) {
+    const mock = ctx.mock.method(globalThis, 'fetch', async (path, options) => {
+      assert.equal(path, '/api/drawing-room')
+      assert.deepEqual(JSON.parse(options.body), { ...member, action: 'invite', monitor: 1 })
+      return result
+    })
+    await assert.rejects(issueInvite(member), pattern)
+    mock.mock.restore()
+  }
+})
 
 test('four browser limit, expiry, one-use ticket, revocation and no returned credentials', async () => {
   const { state, send } = store()
