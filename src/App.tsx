@@ -86,6 +86,7 @@ import {
   type Mode,
 } from './model.ts'
 import { useExchange } from './ExchangePanel.tsx'
+import { ExchangeSummary } from './ExchangeSummary.tsx'
 import { useMarket } from './market.ts'
 import { DockDivider, useScenarioDock } from './scenarioDock.tsx'
 import { ROOM_CAPACITY } from './roomLimits.ts'
@@ -121,7 +122,8 @@ export default function App() {
   const { period, mode, drawings, anchors, magnet } = doc
   const [reload, setReload] = useState(0)
   const feed = useMarket(reload)
-  const exchange = useExchange(shared && status !== '연결 권한 없음')
+  const exchangeEnabled = shared && status !== '연결 권한 없음'
+  const exchange = useExchange(exchangeEnabled)
   const [cursor, setCursor] = useState<Cursor>()
   const [expanded, setExpanded] = useState<Side>()
   const dock = useScenarioDock()
@@ -751,7 +753,7 @@ export default function App() {
           <i />
           {states[feed.status]}
         </button>
-        <div className="spacer" />
+        {exchangeEnabled ? <ExchangeSummary view={exchange} /> : <div className="spacer" />}
         <button
           className={'header-action plan-open' + (due ? ' review-due' : '')}
           title={due ? '시나리오 · 재검토 필요' : '시나리오'}

@@ -1,0 +1,301 @@
+/* The time controls share the first row only on wide and landscape layouts. */
+.gate-slot {
+  flex: 1 1 0;
+  min-width: 34px;
+  display: flex;
+  justify-content: end;
+  container-type: inline-size;
+}
+header .gate-trigger {
+  anchor-name: --gate-button;
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0 7px;
+  gap: 8px;
+  border: 1px solid #2c4559;
+  border-radius: 8px;
+  background: #152838;
+  color: #a3dbff;
+  font-size: 12px;
+}
+.gate-mark {
+  display: flex;
+  position: relative;
+}
+.gate-mark svg {
+  width: 16px;
+  height: 16px;
+}
+.gate-mark::after {
+  position: absolute;
+  content: '';
+  top: -2px;
+  right: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #95a7be;
+  box-shadow: 0 0 0 2px #152838;
+}
+[data-state='ready'] .gate-mark::after {
+  background: #32d7ac;
+}
+[data-state='warn'] .gate-mark::after {
+  background: #ffbb66;
+}
+[data-state='warn'] .gate-state {
+  color: #ffcc89;
+}
+.gate-trigger > svg {
+  width: 13px;
+  height: 13px;
+  color: #90b1c9;
+}
+.gate-amount {
+  color: #f2f7ff;
+  font-weight: 600;
+}
+.gate-amount small {
+  color: #9eb3c9;
+  font-weight: 500;
+}
+.gate-flat {
+  color: #a8b9cb;
+  font-size: 11px;
+}
+.gate-long,
+.gate-short {
+  padding: 2px 6px;
+  font-size: 11px;
+  font-weight: 650;
+  border-radius: 5px;
+}
+.gate-long {
+  background: #0c3c37;
+  color: #49ddb8;
+}
+.gate-short {
+  background: #482633;
+  color: #ff8a9b;
+}
+@container (width < 350px) {
+  .gate-name {
+    display: none;
+  }
+}
+@container (width < 316px) {
+  .gate-pnl {
+    display: none;
+  }
+}
+@container (width < 232px) {
+  .gate-amount small {
+    display: none;
+  }
+}
+@container (width < 198px) {
+  .gate-amount {
+    display: none;
+  }
+}
+@container (150px <= width < 198px) {
+  .gate-name {
+    display: inline;
+  }
+}
+@container (width < 126px) {
+  .gate-trigger > svg {
+    display: none;
+  }
+}
+@container (width < 102px) {
+  .gate-trigger :is(.gate-long, .gate-short, .gate-flat) span,
+  .gate-state {
+    display: none;
+  }
+}
+@container (width < 68px) {
+  .gate-trigger > :not(.gate-mark) {
+    display: none;
+  }
+}
+@media (1150px < width < 1450px) {
+  header:has(.gate-slot) {
+    gap: 10px;
+    padding-inline: 12px;
+  }
+}
+@media (1120px < width < 1300px) and (min-height: 551px) {
+  header:has(.gate-slot) .quote {
+    display: block;
+  }
+  header:has(.gate-slot) .quote b {
+    display: block;
+    font-size: 18px;
+  }
+  header:has(.gate-slot) .quote span {
+    font-size: 11px;
+  }
+}
+@media (max-height: 550px) and (orientation: landscape) and (max-width: 620px) {
+  header:has(.gate-slot) {
+    padding-inline: 4px;
+    gap: 4px;
+  }
+  header:has(.gate-slot) + .intervals button {
+    min-width: 27px;
+    padding-inline: 3px;
+  }
+}
+@media (max-width: 480px) {
+  header:has(.gate-slot) .coin,
+  header:has(.gate-slot) .screen {
+    display: none;
+  }
+}
+@media (max-width: 347px) {
+  header:has(.gate-slot) .plan-open span {
+    display: none;
+  }
+  header:has(.gate-slot) .plan-open svg {
+    display: block;
+  }
+}
+dialog.gate-summary {
+  --inset: max(10px, env(safe-area-inset-left), env(safe-area-inset-right));
+  --top: calc(68px + env(safe-area-inset-top));
+  position: fixed;
+  inset: var(--top) 0 auto;
+  margin: 0 auto;
+  width: min(350px, 100vw - 2 * var(--inset));
+  max-width: none;
+  max-height: calc(100dvh - var(--top) - 12px - env(safe-area-inset-bottom));
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: #e6eef9;
+  font-size: 13px;
+  padding: 0;
+  border: 1px solid #34485e;
+  border-radius: 16px;
+  background: #111b28;
+  box-shadow: 0 16px 54px #0008;
+  outline: none;
+}
+@media (max-height: 550px) and (orientation: landscape) {
+  dialog.gate-summary {
+    --top: calc(44px + env(safe-area-inset-top));
+  }
+}
+@supports (right: anchor(right)) {
+  dialog.gate-summary {
+    position-anchor: --gate-button;
+    inset: var(--top) clamp(var(--inset), anchor(right), 100vw - 350px - var(--inset)) auto auto;
+    margin: 0;
+  }
+}
+.gate-summary::backdrop {
+  background: #03071266;
+}
+.gate-content {
+  background: linear-gradient(150deg, #1c3247, transparent 46%);
+  padding: 10px 16px 8px;
+}
+.gate-heading,
+.gate-position > div,
+.gate-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.gate-heading > svg {
+  color: #8acffd;
+}
+.gate-heading strong {
+  font-size: 15px;
+}
+.gate-heading button,
+.gate-foot button:last-child {
+  margin-left: auto;
+  margin-right: -6px;
+}
+.gate-heading span,
+.gate-balance span,
+.gate-summary dt,
+.gate-position > div span {
+  font-size: 12px;
+  color: #9dacbf;
+}
+.gate-balance {
+  margin: 14px 0;
+}
+.gate-balance strong {
+  display: block;
+  line-height: 1.4;
+  font-size: 27px;
+  letter-spacing: -0.4px;
+  overflow-wrap: anywhere;
+}
+.gate-balance small {
+  font-size: 13px;
+  color: #a0b7d0;
+  letter-spacing: 0.2px;
+}
+.gate-summary dl,
+.gate-summary dd {
+  margin: 0;
+}
+.gate-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.gate-summary dd {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.gate-grid dd {
+  margin-top: 3px;
+  font-size: 15px;
+}
+.gate-position {
+  padding: 13px;
+  background: #0c141fee;
+  border: 1px solid #263649;
+  border-radius: 10px;
+  margin: 16px 0 6px;
+}
+.gate-position dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 9px;
+}
+.gate-position dt {
+  flex: none;
+}
+.gate-position dd {
+  text-align: right;
+}
+.gate-position .gate-flat {
+  margin-left: auto;
+}
+.gate-foot button {
+  gap: 5px;
+  font-size: 11px;
+  padding: 0 6px;
+}
+.gate-foot svg {
+  width: 14px;
+  height: 14px;
+}
+.gate-note {
+  color: #b5c7df;
+  line-height: 1.7;
+  padding: 14px 0;
+  overflow-wrap: anywhere;
+}
+.gate-note strong {
+  display: block;
+  color: #ffcc89;
+  margin-bottom: 4px;
+}

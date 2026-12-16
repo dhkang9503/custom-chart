@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHmac, createHash, randomBytes } from 'node:crypto'
 import worker, { DrawingRoom } from '../worker/index.js'
 import { readExchange, tradeCommand, syncExecution } from '../worker/exchange.js'
-import { comparePlan } from '../src/exchange.ts'
+import { comparePlan, hasAccountSummary } from '../src/exchange.ts'
 
 const id = () => randomBytes(16).toString('hex')
 const digest = (value) => createHash('sha256').update(value).digest('hex')
@@ -125,6 +125,34 @@ test('GET allowlist, signed request and response isolation, including revocation
     return Response.json(payload())
   })
   assert.equal(revoked.status, 403)
+})
+
+test('account summary accepts zero balances and distinguishes flat from missing position', () => {
+  const account = { balance: 0, equity: 0, available: 0, positionMargin: 0, orderMargin: 0 }
+  const snapshot = { ...payload(), events: [], account }
+  assert.equal(hasAccountSummary(snapshot), true)
+  for (const field of Object.keys(account)) {
+    assert.equal(hasAccountSummary({ ...snapshot, account: { ...account, [field]: null } }), false)
+  }
+  for (const invalid of [{ position: undefined }, { orders: null }, { syncedAt: NaN }]) {
+    assert.equal(hasAccountSummary({ ...snapshot, ...invalid }), false)
+  }
+})
+
+test('account summary checks the actual position and accepts losses and optional leverage', () => {
+  const snapshot = {
+    ...payload(), events: [],
+    account: { balance: 500, equity: 498, available: 250, positionMargin: 20, orderMargin: 228 },
+  }
+  const position = { side: 'SHORT', quantity: 0.023, entryPrice: 42250, marginMode: 'CROSS',
+    leverage: null, unrealizedPnl: -2 }
+  assert.equal(hasAccountSummary({ ...snapshot, position }), true)
+  const check = (change) => hasAccountSummary({ ...snapshot, position: { ...position, ...change } })
+  assert.equal(check({ side: 'LONG', marginMode: 'ISOLATED', leverage: 5 }), true)
+  for (const invalid of [{ side: '' }, { quantity: 0 }, { unrealizedPnl: null },
+    { entryPrice: Infinity }, { marginMode: 'unknown' }, { leverage: '10' }]) {
+    assert.equal(check(invalid), false)
+  }
 })
 
 test('stale, redirected, failed or malformed VPC responses do not reach the browser', async () => {
