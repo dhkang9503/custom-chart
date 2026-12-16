@@ -1,3 +1,4 @@
+import { validPlans, type Plan } from './scenario.ts'
 import {
   cacheKey,
   focusView,
@@ -33,6 +34,9 @@ export type Workspace = {
   anchors: Anchors
   anchorRange?: AnchorRange
   drawings: Drawing[]
+  plans?: Plan[]
+  hiddenPlans?: string[]
+  hidePlans?: boolean
   magnet: Magnet
   volume: boolean
   lineMode: boolean
@@ -65,6 +69,7 @@ export function validate(value: unknown): value is Workspace {
   return (
     Object.hasOwn(periods, doc.period) &&
     ['sync', 'map', 'free'].includes(doc.mode) &&
+    (doc.plans === undefined || validPlans(doc.plans)) &&
     Array.isArray(doc.drawings) &&
     doc.drawings.every(
       (d) =>
@@ -137,7 +142,10 @@ function usePersonalWorkspace() {
     isBusy.current = true
     try {
       const result = await fetch('/api/workspace', { cache: 'no-store' })
-      if (result.status === 404 || !result.headers.get('content-type')?.includes('application/json'))
+      if (
+        result.status === 404 ||
+        !result.headers.get('content-type')?.includes('application/json')
+      )
         return
       if (!result.ok) throw Error()
       const remote = await result.json()
@@ -149,7 +157,10 @@ function usePersonalWorkspace() {
         revision.current = remote.revision
         pending.current = true
         setConflict(false)
-      } else if (choice === 'remote' || (!dirty && !pending.current && remote.revision !== localRev)) {
+      } else if (
+        choice === 'remote' ||
+        (!dirty && !pending.current && remote.revision !== localRev)
+      ) {
         if (!validate(remote.data)) throw Error()
         previous.current = remote.data
         setDoc(remote.data)
@@ -247,6 +258,9 @@ function loadShared() {
     doc.period = '4H'
     doc.views = pair((side) => focusView(doc.drawings, side) ?? fullView(side, periods['4H']))
   }
+  // Old tabs cache the whole server snapshot but only understand drawings.
+  // An absent plans field is not an intentional deletion (an explicit [] is).
+  doc.plans ??= base.plans ?? []
   return { doc, base }
 }
 function useSharedWorkspace() {
@@ -261,7 +275,9 @@ function useSharedWorkspace() {
   const remote = useRef<Snapshot | undefined>(undefined)
   const busy = useRef(false)
   const stopped = useRef(false)
-  const dirty = () => JSON.stringify(current.current.drawings) !== JSON.stringify(base.current.drawings)
+  const dirty = () =>
+    JSON.stringify(current.current.drawings) !== JSON.stringify(base.current.drawings) ||
+    JSON.stringify(current.current.plans ?? []) !== JSON.stringify(base.current.plans ?? [])
   function persist() {
     try {
       localStorage.setItem(
@@ -276,26 +292,43 @@ function useSharedWorkspace() {
     const prev = current.current
     current.current = next(prev)
     display(current.current)
-    if (current.current.drawings !== prev.drawings) {
+    if (current.current.drawings !== prev.drawings || current.current.plans !== prev.plans) {
       if (!remote.current) setStatus('공유 저장 대기')
       persist()
     }
   }
   function accept(snap: Snapshot, preference?: 'local' | 'remote') {
-    const items = reconcile(base.current.drawings, current.current.drawings, snap.drawings, preference)
-    if (!items) {
+    const items = reconcile(
+      base.current.drawings,
+      current.current.drawings,
+      snap.drawings,
+      preference,
+    )
+    const mine = current.current.plans ?? []
+    const theirs = snap.plans ?? []
+    let plans = reconcile(base.current.plans ?? [], mine, theirs, preference)
+    // A concurrent parent deletion and child addition need a coherent version.
+    if (plans && !validPlans(plans))
+      plans = preference === 'remote' ? theirs : preference === 'local' ? mine : undefined
+    if (!items || !plans) {
       remote.current = snap
       setConflict(true)
-      setStatus('같은 작도 동시 수정')
+      setStatus(plans ? '같은 작도 동시 수정' : '시나리오 동시 수정')
       return
     }
     remote.current = undefined
     setConflict(false)
     base.current = snap
-    if (JSON.stringify(current.current.drawings) !== JSON.stringify(items)) {
-      current.current = { ...current.current, drawings: items }
+    const drawingChange = JSON.stringify(current.current.drawings) !== JSON.stringify(items)
+    const planChange = JSON.stringify(mine) !== JSON.stringify(plans)
+    if (drawingChange || planChange) {
+      current.current = {
+        ...current.current,
+        ...(drawingChange ? { drawings: items } : {}),
+        ...(planChange ? { plans } : {}),
+      }
       display(current.current)
-      setEpoch((e) => e + 1)
+      if (drawingChange) setEpoch((e) => e + 1)
     }
     persist()
     setStatus(dirty() ? '공유 저장 대기' : '공유 저장 완료')
@@ -308,6 +341,7 @@ function useSharedWorkspace() {
       const { snap, conflict: concurrent } = await requestRoom(member!, sending ? 'save' : 'read', {
         revision: base.current.revision,
         drawings: sending ? current.current.drawings : undefined,
+        plans: sending ? (current.current.plans ?? []) : undefined,
       })
       if (stopped.current) return
       setCount(snap.count)
@@ -321,7 +355,9 @@ function useSharedWorkspace() {
       }
       setStatus(dirty() ? '공유 저장 대기' : '공유 저장 완료')
     } catch (err) {
-      setStatus(err instanceof Error && err.name === 'Error' ? err.message : '연결 끊김 · 재시도 중')
+      setStatus(
+        err instanceof Error && err.name === 'Error' ? err.message : '연결 끊김 · 재시도 중',
+      )
     } finally {
       busy.current = false
     }
@@ -350,7 +386,7 @@ function useSharedWorkspace() {
     if (!dirty()) return
     const t = window.setTimeout(sync, 300)
     return () => clearTimeout(t)
-  }, [doc.drawings])
+  }, [doc.drawings, doc.plans])
   return { doc, setDoc, status, conflict, choose, epoch, count }
 }
 

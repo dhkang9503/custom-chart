@@ -1,3 +1,4 @@
+import type { Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointer } from 'react'
 import { Maximize2, Minimize2, RotateCcw } from 'lucide-react'
@@ -36,6 +37,8 @@ export type Cursor = {
   handle?: number
 }
 type Props = {
+  plans?: Plan[]
+  preview?: Point[]
   side: Side
   data: Candle[]
   step: number
@@ -63,7 +66,8 @@ type Props = {
   onConfirm: () => void
   onSelect: (id?: string) => void
   onEdit: (d: Drawing) => void
-  onExpand: () => void
+  onExpand?: () => void
+  focusPlan?: { title: string; exit: () => void }
   onReset: () => void
 }
 type Gesture = {
@@ -133,6 +137,8 @@ export default function Chart(props: Props) {
     }
     render(canvas.current!, {
       co,
+      plans: props.plans,
+      preview: props.preview,
       step,
       bars,
       marker,
@@ -348,27 +354,42 @@ export default function Chart(props: Props) {
           <i />
           {label} 사이클
         </strong>
-        <span className="range">
-          {periodText(showFull ? start : rangeStart)} <em>–</em>{' '}
-          {showFull && side === 1 ? '현재' : periodText(showFull ? end : rangeEnd)}
-        </span>
-        <span className={'rangeDelta ' + (delta >= 0 ? 'green' : 'red')}>
-          {delta >= 0 ? '+' : ''}
-          {price(delta, 1)}%
-        </span>
+        {props.focusPlan ? (
+          <button
+            className="sc-focused"
+            onClick={props.focusPlan.exit}
+            title="시나리오 집중 보기 종료"
+            aria-label="시나리오 집중 보기 종료"
+          >
+            <span>{props.focusPlan.title}</span> ×
+          </button>
+        ) : (
+          <>
+            <span className="range">
+              {periodText(showFull ? start : rangeStart)} <em>–</em>{' '}
+              {showFull && side === 1 ? '현재' : periodText(showFull ? end : rangeEnd)}
+            </span>
+            <span className={'rangeDelta ' + (delta >= 0 ? 'green' : 'red')}>
+              {delta >= 0 ? '+' : ''}
+              {price(delta, 1)}%
+            </span>
+          </>
+        )}
         <div className="spacer" />
         {view.scale && (
           <button className="auto" onClick={() => props.onView({ ...view, scale: undefined })}>
             자동
           </button>
         )}
-        <button
-          aria-label={label + ' 차트 ' + (expanded ? '축소' : '확대')}
-          title="차트 확대 / 축소"
-          onClick={props.onExpand}
-        >
-          {expanded ? <Minimize2 /> : <Maximize2 />}
-        </button>
+        {props.onExpand && (
+          <button
+            aria-label={label + ' 차트 ' + (expanded ? '축소' : '확대')}
+            title="차트 확대 / 축소"
+            onClick={props.onExpand}
+          >
+            {expanded ? <Minimize2 /> : <Maximize2 />}
+          </button>
+        )}
       </div>
       <div className="plot">
         <canvas

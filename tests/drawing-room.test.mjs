@@ -101,11 +101,52 @@ test('invalid and unrelated client data cannot enter a room', async () => {
     assert.equal(validDrawings(data), false)
   }
   assert.throws(() => splitInvite('not a link'))
-  assert.deepEqual(splitInvite('https://example.net/#join=' + room + '.' + ticket), { room, ticket })
+  assert.deepEqual(splitInvite('https://example.net/#join=' + room + '.' + ticket), {
+    room,
+    ticket,
+  })
   const req = new Request('https://chart.local/api/drawing-room', {
     method: 'POST',
     headers: { Origin: 'https://bad.local', 'Content-Type': 'application/json' },
     body: '{}',
   })
   assert.equal((await worker.fetch(req, {})).status, 403)
+})
+test('old tabs preserve plans, stale revisions and malformed plans cannot overwrite drawings', async () => {
+  const { send } = store()
+  const plan = {
+    id: 'p',
+    kind: 'macro',
+    title: '주봉',
+    reason: '',
+    invalid: '',
+    archived: false,
+    period: '1W',
+    created: 1,
+    updated: 1,
+    support: [],
+    resistance: [],
+    path: [],
+  }
+  await send(a, 'create')
+  await send(a, 'invite', { ticket })
+  await send(b, 'join', { ticket })
+  assert.equal((await send(a, 'save', { revision: 1, drawings: [x], plans: [plan] })).status, 200)
+  const stale = await send(b, 'save', { revision: 1, drawings: [y] })
+  assert.equal(stale.status, 409)
+  assert.deepEqual((await stale.json()).plans, [plan])
+  await send(b, 'save', { revision: 2, drawings: [x, y] })
+  assert.equal(
+    (await send(a, 'save', { revision: 3, drawings: [], plans: [{ ...plan, period: '1m' }] }))
+      .status,
+    400,
+  )
+  assert.deepEqual(await (await send(a, 'read')).json(), {
+    count: 2,
+    revision: 3,
+    drawings: [x, y],
+    plans: [plan],
+  })
+  await send(a, 'save', { revision: 3, drawings: [x, y], plans: [] })
+  assert.deepEqual((await (await send(b, 'read')).json()).plans, [])
 })

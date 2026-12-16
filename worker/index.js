@@ -1,8 +1,9 @@
 import { onRequest } from '../functions/api/workspace.js'
 import { validDrawings } from './validation.js'
+import { validPlans } from '../src/scenario.ts'
 
 const token = /^[a-f0-9]{32}$/
-const maxSize = 100 * 1024
+const maxSize = 208 * 1024
 const reply = (body, status = 200) =>
   Response.json(body, {
     status,
@@ -52,10 +53,16 @@ export class DrawingRoom {
     this.storage = ctx.storage
   }
   async fetch(request) {
-    const { action, key, ticket, revision, drawings } = await request.json()
+    const { action, key, ticket, revision, drawings, plans } = await request.json()
     const member = await digest(key)
     const invite = typeof ticket === 'string' && token.test(ticket) ? await digest(ticket) : null
-    if (action === 'save' && !validDrawings(drawings)) return reply({ error: 'invalid' }, 400)
+    if (
+      action === 'save' &&
+      (!validDrawings(drawings) ||
+        (plans !== undefined && !validPlans(plans)) ||
+        new TextEncoder().encode(JSON.stringify(drawings)).length > 100 * 1024)
+    )
+      return reply({ error: 'invalid' }, 400)
     return this.storage.transaction(async (tx) => {
       let r = await tx.get('room')
       const now = Date.now()
@@ -69,7 +76,9 @@ export class DrawingRoom {
           {
             revision: r.revision,
             count: r.members.length,
-            ...(revision === r.revision && action === 'read' ? {} : { drawings: r.drawings }),
+            ...(revision === r.revision && action === 'read'
+              ? {}
+              : { drawings: r.drawings, plans: r.plans }),
           },
           status,
         )
@@ -102,6 +111,8 @@ export class DrawingRoom {
           if (revision !== r.revision) return snapshot(409)
           r.revision++
           r.drawings = drawings
+          // Older tabs saving only drawings must leave all plans intact.
+          if (plans !== undefined) r.plans = plans
           break
         default:
           return reply({ error: 'action' }, 400)

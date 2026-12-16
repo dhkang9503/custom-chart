@@ -1,3 +1,4 @@
+import type { Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import {
   anchorNames,
@@ -269,7 +270,94 @@ function compress(bars: Candle[], co: Coords) {
   return reduced
 }
 
+// Scenario guides are separate from hit-tested drawings and their undo stack.
+function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[]) {
+  const { w, h } = co
+  const tags: { label: string; y: number; tint: string }[] = []
+  const purple = '#c0a1ff',
+    gold = '#ffca63',
+    gray = '#bbc7d9'
+  function guide(p: number, label: string, tint: string, dash: number[] = []) {
+    const y = co.y(p)
+    if (y < 0 || y > h) return
+    line(ctx, { x: 0, y }, { x: w, y }, tint + 'c2', 1.35, dash)
+    tags.push({ label: label + ' ' + price(p, Number.isInteger(p) ? 0 : 1), y, tint })
+  }
+  function path(points: Point[]) {
+    let prev: XY | undefined
+    for (const pt of points) {
+      const cur = co.xy(pt)
+      if (prev) line(ctx, prev, cur, purple + 'dd', 1.9, [5, 4])
+      dot(ctx, cur, purple, 3)
+      prev = cur
+    }
+    if (prev && points.length > 1) {
+      const before = co.xy(points.at(-2)!)
+      const slope = Math.atan2(prev.y - before.y, prev.x - before.x)
+      for (const d of [-0.5, 0.5])
+        line(
+          ctx,
+          prev,
+          { x: prev.x - 10 * Math.cos(slope + d), y: prev.y - 10 * Math.sin(slope + d) },
+          purple,
+          1.6,
+        )
+    }
+  }
+  for (const p of plans) {
+    if (p.kind === 'macro') {
+      for (const v of p.support) guide(v, '지지', '#8cb7ff', [7, 5])
+      for (const v of p.resistance) guide(v, '저항', purple, [7, 5])
+      path(p.path)
+      continue
+    }
+    const y = co.y(p.high),
+      end = co.y(p.low)
+    ctx.fillStyle = gold + '26'
+    ctx.fillRect(0, y, w, Math.max(2, end - y))
+    for (const at of [y, end]) line(ctx, { x: 0, y: at }, { x: w, y: at }, gold + 'a8', 1)
+    if (y <= h && end >= 0)
+      tags.push({
+        label:
+          (p.side === 'LONG' ? '롱' : '숏') +
+          ' ' +
+          price(p.low, Number.isInteger(p.low) ? 0 : 1) +
+          (p.high === p.low ? '' : '–' + price(p.high, Number.isInteger(p.high) ? 0 : 1)),
+        y: clamp((y + end) / 2, 0, h),
+        tint: gold,
+      })
+    guide(p.tp, '익절', up)
+    guide(p.sl, '손절', down)
+    if (p.stage === '대기' || p.stage === '폐기') {
+      if (p.cancel) guide(p.cancel, '폐기' + (p.trigger === '이하' ? '↓' : '↑'), gray, [4, 5])
+      if (p.deadline) {
+        const x = co.x(p.deadline)
+        if (x >= 0 && x <= w) {
+          line(ctx, { x, y: 0 }, { x, y: h }, gray + 'a8', 1, [4, 5])
+          chip(ctx, '폐기 기한', clamp(x, 36, w - 36), h - 12, '#212b3aed', gray, 68)
+        }
+      }
+    }
+  }
+  if (preview) path(preview)
+  // Keep the underlying price exact even when tags need to move apart.
+  const visible = tags.slice(-Math.max(1, Math.floor(h / 21))).sort((a, b) => a.y - b.y)
+  let last = -11
+  for (const [i, { label, y, tint }] of visible.entries()) {
+    ctx.font = '11px ' + typeface
+    const size = Math.min(w - 6, Math.ceil(ctx.measureText(label).width) + 18)
+    const at = clamp(y, last + 21, h - 11 - (visible.length - i - 1) * 21)
+    last = at
+    if (Math.abs(y - at) > 2) line(ctx, { x: size + 3, y: at }, { x: size + 13, y }, tint + 'b0')
+    chip(ctx, label, 3 + size / 2, at, '#0e1726f5', tint, size)
+    ctx.fillStyle = tint
+    ctx.fillRect(3, at - 7, 2, 14)
+  }
+}
+
 export type PaintOptions = {
+  plans?: Plan[]
+  preview?: Point[]
   step: number
   bars: Candle[]
   co: Coords
@@ -410,6 +498,7 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
     }
   }
   for (const d of drawings) paintDrawing(ctx, d, co, d.id === selected, step)
+  if (options.plans || options.preview) paintPlans(ctx, co, options.plans ?? [], options.preview)
   for (const [i, anchor] of anchors.entries()) {
     const pos = co.xy(anchor)
     line(ctx, { x: pos.x, y: 0 }, { x: pos.x, y: h }, accent + drawingAlpha.normal, 1, [3, 5])

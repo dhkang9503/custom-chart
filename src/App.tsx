@@ -1,7 +1,10 @@
+import ScenarioPanel, { type PickTask } from './ScenarioPanel.tsx'
+import { closed, planView, type Plan } from './scenario.ts'
 import { FibResearch } from './FibResearch.tsx'
 import type { Band } from './fibHistory.ts'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
+  Waypoints,
   ChartCandlestick,
   ChartLine,
   ChartColumn,
@@ -116,6 +119,18 @@ export default function App() {
   const feed = useMarket(reload)
   const [cursor, setCursor] = useState<Cursor>()
   const [expanded, setExpanded] = useState<Side>()
+  const [scenarios, showScenarios] = useState(false)
+  const [picker, pick] = useState<PickTask>()
+  const [spotlight, highlight] = useState<{ id: string; archived: boolean }>()
+  const beforePick = useRef<Side | undefined>(undefined)
+  const plans = doc.plans ?? []
+  const currentPlans = plans.filter((p) => !closed(p))
+  const featured = plans.find((p) => p.id === spotlight?.id && closed(p) === spotlight.archived)
+  const shown = featured
+    ? [featured]
+    : doc.hidePlans
+      ? []
+      : currentPlans.filter((p) => !doc.hiddenPlans?.includes(p.id))
   const [research, openResearch] = useState(false)
   const [band, showBand] = useState<Band>()
   const [selected, setSelected] = useState<string>()
@@ -157,7 +172,7 @@ export default function App() {
     if (band && band.owner !== active) showBand(undefined)
   }, [active, band, doc.locked])
   const configuring = !!setup
-  const placing = configuring || tool !== 'pointer'
+  const placing = !!picker || configuring || tool !== 'pointer'
   const handlePreview =
     active && !doc.locked && cursor?.side === active.side && cursor.handle !== undefined
       ? { ...active, points: active.points.with(cursor.handle, cursor.point) }
@@ -226,7 +241,14 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (research) return
+      if (research || (scenarios && !picker)) return
+      if (picker) {
+        if (e.key === 'Escape') {
+          if (menu) setMenu(undefined)
+          else finishPick()
+        }
+        return
+      }
       if (e.key === 'Escape') cancel()
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault()
@@ -296,6 +318,7 @@ export default function App() {
   function reset(side?: Side) {
     const next = pair((s) => (side === undefined || side === s ? fullView(s, step) : views[s]))
     if (side === undefined) {
+      highlight(undefined)
       cancel()
       patch({ views: next, mode: 'free', ghost: false })
     } else {
@@ -362,7 +385,77 @@ export default function App() {
     }
     setSetup(next)
   }
+  function openPlans() {
+    cancel()
+    highlight(undefined)
+    showScenarios(true)
+  }
+  function focusPlan(p: Plan, applyMap = false) {
+    showScenarios(false)
+    cancel()
+    setExpanded(undefined)
+    highlight({ id: p.id, archived: closed(p) })
+    const next = pair((side) => fullView(side, periods[p.period]))
+    next[1] = planView(p, Date.now(), recent?.c)
+    if (applyMap && p.kind === 'macro' && p.fractal) {
+      const { anchors: points, anchorRange } = p.fractal
+      const paired = displayAnchors(activeAnchors(points, anchorRange), periods[p.period])
+      const forward = transform(paired, 0, 'map')!
+      const first = paired[0][0],
+        last = paired[0].at(-1)!
+      const span = Math.max((last.t - first.t) * 1.55, periods[p.period] * 10)
+      next[0] = { center: first.t + span * 0.41, span }
+      next[0].scale = autoScale(
+        [
+          ...visibleBars(aggregate(feed.data, periods[p.period])[0], next[0], periods[p.period]),
+          ...paired[0].map(({ p, t }) => ({ t, h: p, l: p, o: p, c: p, v: 0 })),
+        ],
+        doc.volume,
+      )
+      patch({
+        period: p.period,
+        views: [next[0], forward.view(next[0])],
+        anchors: points,
+        anchorRange,
+        mode: 'map',
+        ghost: true,
+      })
+    } else patch({ period: p.period, views: next, mode: 'free', ghost: false })
+  }
+  function startPick(task: PickTask) {
+    beforePick.current = expanded
+    setExpanded(1)
+    setCursor(undefined)
+    pick(task)
+  }
+  function finishPick(points?: Point[]) {
+    if (points) picker?.done(points)
+    setExpanded(beforePick.current)
+    pick(undefined)
+    setCursor(undefined)
+  }
   function place(side: Side, point: Point) {
+    if (picker) {
+      if (side !== 1 || point.p < 0.1 || point.t < 0) {
+        notify('현재 차트에서 유효한 가격을 선택해 주세요.')
+        return
+      }
+      if (!picker.multiple) {
+        finishPick([point])
+        return
+      }
+      if (picker.points.length >= 24) {
+        notify('경로는 24점까지 그릴 수 있어요.')
+        return
+      }
+      if (point.t <= (picker.points.at(-1)?.t ?? 0)) {
+        notify('이전 점보다 오른쪽에 찍어 주세요.')
+        return
+      }
+      pick({ ...picker, points: [...picker.points, { p: +point.p.toFixed(1), t: point.t }] })
+      setCursor(undefined)
+      return
+    }
     if (setup) {
       const { points, fixed, count } = setup
       // Past C or D can also be picked directly before starting the current cycle.
@@ -451,6 +544,17 @@ export default function App() {
     return (
       <Chart
         key={side}
+        plans={side === 1 ? shown : undefined}
+        focusPlan={
+          side === 1 && featured
+            ? { title: featured.title, exit: () => highlight(undefined) }
+            : undefined
+        }
+        preview={
+          side === 1 && picker?.multiple
+            ? [...picker.points, ...(cursor?.side === 1 ? [cursor.point] : [])]
+            : undefined
+        }
         side={side}
         data={data[side]}
         step={step}
@@ -488,10 +592,14 @@ export default function App() {
         onConfirm={confirmCursor}
         onSelect={setSelected}
         onEdit={edit}
-        onExpand={() => {
-          setExpanded(expanded === side ? undefined : side)
-          setCursor(undefined)
-        }}
+        onExpand={
+          picker
+            ? undefined
+            : () => {
+                setExpanded(expanded === side ? undefined : side)
+                setCursor(undefined)
+              }
+        }
         onReset={() => reset(side)}
       />
     )
@@ -615,8 +723,28 @@ export default function App() {
         </button>
         <div className="spacer" />
         <button
-          className={'header-action ' + (conflict ? 'red' : shared?'room-active':'')}
-          data-room={shared?(conflict?'conflict':status==='공유 저장 완료'?'ok':'wait'):undefined}
+          className="header-action plan-open"
+          title="시나리오"
+          aria-label="시나리오"
+          disabled={!!picker || placing || !!handlePreview}
+          onClick={openPlans}
+        >
+          <Waypoints />
+          <span>시나리오</span>
+          {shown.length > 0 && <b>{shown.length}</b>}
+        </button>
+        <button
+          disabled={!!picker}
+          className={'header-action ' + (conflict ? 'red' : shared ? 'room-active' : '')}
+          data-room={
+            shared
+              ? conflict
+                ? 'conflict'
+                : status === '공유 저장 완료'
+                  ? 'ok'
+                  : 'wait'
+              : undefined
+          }
           title="설정"
           aria-label="설정"
           onClick={() => setMenu('settings')}
@@ -708,7 +836,50 @@ export default function App() {
         </button>
       )}
       <footer>
-        {placing || handlePreview ? (
+        {picker ? (
+          <div className="context tip sc-picker">
+            <span>
+              {picker.label}
+              {picker.multiple ? ' ' + picker.points.length + '점' : ''}
+            </span>
+            <button
+              title="최근 봉과 미래 여백 보기"
+              onClick={() => {
+                const span = step * 90
+                const view = { center: Date.now() - span * 0.1, span }
+                patch({ views: linked(1, view) })
+                setCursor(undefined)
+              }}
+            >
+              최근
+            </button>
+            {picker.multiple && (
+              <button
+                aria-label="이전 경로점"
+                disabled={!picker.points.length}
+                onClick={() => {
+                  pick({ ...picker, points: picker.points.slice(0, -1) })
+                  setCursor(undefined)
+                }}
+              >
+                <Undo2 />
+              </button>
+            )}
+            {cursor?.touch && (
+              <button className="confirm-point" onClick={confirmCursor}>
+                점 찍기
+              </button>
+            )}
+            {picker.multiple && (
+              <button disabled={picker.points.length < 2} onClick={() => finishPick(picker.points)}>
+                완료
+              </button>
+            )}
+            <button aria-label="가격 선택 취소" onClick={() => finishPick()}>
+              <X />
+            </button>
+          </div>
+        ) : placing || handlePreview ? (
           <div className="context tip">
             <span>
               {handlePreview
@@ -823,40 +994,64 @@ export default function App() {
           <small>{magnet === 'off' ? '꺼짐' : magnet === 'weak' ? '약자석' : '강자석'}</small>
           <ChevronDown size={12} />
         </button>
-        <button
-          className="lock"
-          title="작도 잠금"
-          aria-label="작도 잠금"
-          aria-pressed={doc.locked}
-          onClick={() => {
-            cancel()
-            patch({ locked: !doc.locked })
-          }}
-        >
-          {doc.locked ? <Lock /> : <Unlock />}
-        </button>
-        <span className="separator" />
-        <button
-          className="undo"
-          disabled={!history.length && !draft && !setup}
-          title="실행 취소"
-          aria-label="실행 취소"
-          onClick={() => undo()}
-        >
-          <Undo2 />
-          <small>취소</small>
-        </button>
-        <button
-          className="undo"
-          disabled={!redo.length}
-          title="다시 실행"
-          aria-label="다시 실행"
-          onClick={() => undo(true)}
-        >
-          <Redo2 />
-          <small>다시</small>
-        </button>
+        {!picker && (
+          <>
+            <button
+              className="lock"
+              title="작도 잠금"
+              aria-label="작도 잠금"
+              aria-pressed={doc.locked}
+              onClick={() => {
+                cancel()
+                patch({ locked: !doc.locked })
+              }}
+            >
+              {doc.locked ? <Lock /> : <Unlock />}
+            </button>
+            <span className="separator" />
+            <button
+              className="undo"
+              disabled={!history.length && !draft && !setup}
+              title="실행 취소"
+              aria-label="실행 취소"
+              onClick={() => undo()}
+            >
+              <Undo2 />
+              <small>취소</small>
+            </button>
+            <button
+              className="undo"
+              disabled={!redo.length}
+              title="다시 실행"
+              aria-label="다시 실행"
+              onClick={() => undo(true)}
+            >
+              <Redo2 />
+              <small>다시</small>
+            </button>
+          </>
+        )}
       </footer>
+      {scenarios && (
+        <ScenarioPanel
+          shared={shared}
+          status={status}
+          conflict={conflict}
+          period={period}
+          plans={plans}
+          hidden={doc.hiddenPlans ?? []}
+          muted={!!doc.hidePlans}
+          visible={(hiddenPlans, hidePlans) => patch({ hiddenPlans, hidePlans })}
+          save={(plans) => patch({ plans })}
+          focus={focusPlan}
+          fractal={
+            transform(anchors, 0, 'map') ? { anchors, anchorRange: doc.anchorRange } : undefined
+          }
+          pick={startPick}
+          picking={!!picker}
+          close={() => showScenarios(false)}
+        />
+      )}
       {message && (
         <div role="status" className="toast">
           {message}
@@ -1047,10 +1242,10 @@ export default function App() {
                 {conflict && (
                   <>
                     <button className="option" onClick={() => choose('remote')}>
-                      {shared?'충돌한 작도는 상대 기기 버전 유지':'서버 저장본 불러오기'}
+                      {shared ? '충돌 항목은 상대 기기 버전 유지' : '서버 저장본 불러오기'}
                     </button>
                     <button className="option" onClick={() => choose('local')}>
-                      {shared?'충돌한 작도는 내 버전 유지':'이 기기 저장본으로 서버 갱신'}
+                      {shared ? '충돌 항목은 내 버전 유지' : '이 기기 저장본으로 서버 갱신'}
                     </button>
                   </>
                 )}

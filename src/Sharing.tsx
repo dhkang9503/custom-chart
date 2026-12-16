@@ -59,7 +59,7 @@ export default function Sharing({
     <div className="sharing">
       {joining ? (
         <>
-          <p>공유 차트에서는 두 브라우저가 같은 작도를 수정해요. 기존 개인 차트는 그대로 보관돼요.</p>
+          <p>공유 차트에서는 두 브라우저가 작도와 시나리오를 함께 수정해요. 기존 개인 차트는 그대로 보관돼요.</p>
           {member && <p className="caution">다른 공유 차트에 연결하면 현재 공유 차트에서 나가요.</p>}
           {!incoming && (
             <input
@@ -207,7 +207,7 @@ export default function Sharing({
             </>
           )}
           <p>
-            피보나치, 추세선, 수평선, 박스 등 작도만 공유해요. 프랙탈 기준점과 확대 위치, 시간봉은 각자
+            작도와 시나리오를 공유해요. 시나리오에 담은 기준점도 함께 저장돼요. 화면 배율과 시간봉은 각자
             유지돼요.
           </p>
         </>

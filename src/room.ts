@@ -1,7 +1,8 @@
+import { validPlans, type Plan } from './scenario.ts'
 import { type Drawing, type View, DAY, SPLIT, START, PAST_END } from './model.ts'
 
 export type Member = { room: string; key: string }
-export type Snapshot = { revision: number; count: number; drawings: Drawing[] }
+export type Snapshot = { revision: number; count: number; drawings: Drawing[]; plans?: Plan[] }
 const memberKey = 'fractal.member.v1'
 const activeKey = 'fractal.sharing.v1'
 export function cacheKey(member: Member) {
@@ -44,7 +45,7 @@ export function splitInvite(input: string) {
 export async function requestRoom(
   member: Member,
   action: 'create' | 'join' | 'invite' | 'unlink' | 'read' | 'save',
-  fields: { ticket?: string; revision?: number; drawings?: Drawing[] } = {},
+  fields: { ticket?: string; revision?: number; drawings?: Drawing[]; plans?: Plan[] } = {},
 ) {
   const result = await fetch('/api/drawing-room', {
     method: 'POST',
@@ -61,7 +62,7 @@ export async function requestRoom(
         : '연결 권한 없음',
     )
   if (result.status === 413 || result.status === 400)
-    throw Error('작도 용량 또는 형식을 확인해 주세요.')
+    throw Error('작도와 시나리오의 용량 또는 형식을 확인해 주세요.')
   if (
     (!result.ok && result.status !== 409) ||
     !result.headers.get('Content-Type')?.includes('application/json')
@@ -71,6 +72,7 @@ export async function requestRoom(
   if (
     !Number.isSafeInteger(snap.revision) ||
     !snap.count ||
+    (snap.plans !== undefined && !validPlans(snap.plans)) ||
     (action !== 'read' && !Array.isArray(snap.drawings))
   )
     throw Error('공유 서버 응답 오류')
@@ -110,13 +112,13 @@ export function focusView(items: Drawing[], side: 0 | 1): View | undefined {
     scale: { mid: (max + min) / 2, range: Math.max((max - min) * 1.8, Math.abs(max) * 0.12, 100) },
   }
 }
-const equal = (a?: Drawing, b?: Drawing) => JSON.stringify(a) === JSON.stringify(b)
+const equal = (a?: unknown, b?: unknown) => JSON.stringify(a) === JSON.stringify(b)
 // Overlay local edits on the newest snapshot. Deletions are also edits.
 // Never silently resolve two conflicting edits to the same drawing.
-export function reconcile(
-  base: Drawing[],
-  local: Drawing[],
-  remote: Drawing[],
+export function reconcile<T extends { id: string }>(
+  base: T[],
+  local: T[],
+  remote: T[],
   prefer?: 'local' | 'remote',
 ) {
   const original = new Map(base.map((d) => [d.id, d]))
