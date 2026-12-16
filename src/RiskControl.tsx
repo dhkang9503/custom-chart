@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { SlidersHorizontal } from 'lucide-react'
-import { validRisk } from './exchange.ts'
+import { defaultRisk, validRisk } from './exchange.ts'
 import { parsePrice } from './scenario.ts'
 import './risk.css'
 
 type Props = {
-  value: number
+  value?: number
   equity: number
   isDefault?: boolean
   busy: boolean
@@ -27,7 +27,7 @@ export function RiskControl({ value, equity, isDefault, busy, apply, onEditing }
         }) + ' USDT'
       : '—'
   function edit(open: boolean) {
-    setDraft(open ? String(value) : undefined)
+    setDraft(open ? String(value ?? '') : undefined)
     onEditing?.(open)
   }
   return (
@@ -35,7 +35,9 @@ export function RiskControl({ value, equity, isDefault, busy, apply, onEditing }
       <div className="risk-head">
         <div>
           <b>{label}</b>
-          <span>계획 손실 한도 {amount}</span>
+          <span>
+            {!editing && value === undefined ? '공유 기본값 확인 중' : '계획 손실 한도 ' + amount}
+          </span>
         </div>
         {editing ? (
           <label>
@@ -57,7 +59,7 @@ export function RiskControl({ value, equity, isDefault, busy, apply, onEditing }
             disabled={busy}
             onClick={() => edit(true)}
           >
-            <SlidersHorizontal size={14} /> {value}%
+            <SlidersHorizontal size={14} /> {value === undefined ? '설정' : value + '%'}
           </button>
         )}
       </div>
@@ -65,12 +67,12 @@ export function RiskControl({ value, equity, isDefault, busy, apply, onEditing }
         <>
           <input
             aria-label={label + ' 조절'}
-            aria-valuetext={(valid ? percent : value) + '%'}
+            aria-valuetext={valid ? percent + '%' : '직접 입력'}
             type="range"
             min="0.1"
             max="5"
             step="0.1"
-            value={valid ? percent : value}
+            value={valid ? percent : (value ?? defaultRisk)}
             disabled={busy}
             onChange={(e) => setDraft(e.target.value)}
           />
@@ -95,7 +97,7 @@ export function RiskControl({ value, equity, isDefault, busy, apply, onEditing }
             <button
               type="button"
               disabled={!valid || busy || value === percent}
-              onClick={() => apply(percent)}
+              onClick={() => valid && apply(percent)}
             >
               {busy ? '저장 중…' : isDefault ? '기본값 저장' : '이번 시나리오에 적용'}
             </button>

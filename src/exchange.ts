@@ -60,6 +60,11 @@ export type RiskDefault = { percent: number; revision: number }
 export const defaultRisk = 3
 export const validRisk = (value: unknown): value is number =>
   typeof value === 'number' && value >= 0.1 && value <= 5
+export function isRiskDefault(value: unknown): value is RiskDefault {
+  if (!value || typeof value !== 'object') return false
+  const { percent, revision } = value as Partial<RiskDefault>
+  return validRisk(percent) && Number.isSafeInteger(revision) && Number(revision) >= 0
+}
 
 export type ExchangeSnapshot = {
   display?: ExchangeDisplay

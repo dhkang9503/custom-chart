@@ -198,11 +198,11 @@ export function ExchangeSummary({ view }: { view: ExchangeView }) {
                 {problem || 'Gate에서 계좌 정보를 가져오고 있어요.'}
               </div>
             )}
-            {data?.risk && (
+            {data && (
               <RiskControl
-                key={data.risk.revision}
+                key={data.risk?.revision ?? 'unknown'}
                 isDefault
-                value={data.risk.percent}
+                value={data.risk?.percent}
                 equity={data.account.equity}
                 busy={view.savingRisk}
                 apply={view.saveRisk}

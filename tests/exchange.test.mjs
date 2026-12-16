@@ -377,6 +377,10 @@ test('risk defaults sync across members without mutating a pending plan, order o
   const original = structuredClone(r)
   const set = (percent, revision, who = key) =>
     worker.fetch(request('exchange/risk', { room, key: who, command: { percent, revision } }), env)
+  const read = (key) =>
+    worker.fetch(request('exchange/risk', { room, key, command: { action: 'read' } }), env)
+  assert.equal((await read(id())).status, 403)
+  assert.deepEqual(await (await read(peer)).json(), { risk: { percent: 3, revision: 0 } })
   for (const bad of [0, 0.09, 5.01, '3', null, true, undefined])
     assert.equal((await set(bad, 0)).status, 400)
   assert.equal((await set(2, -1)).status, 400)
@@ -400,6 +404,7 @@ test('risk defaults sync across members without mutating a pending plan, order o
   assert.equal(conflict.status, 409)
   assert.deepEqual(await conflict.json(), { risk: { percent: 0.1, revision: 1 } })
   assert.equal((await set(5, 1, peer)).status, 200)
+  assert.deepEqual(await (await read(key)).json(), { risk: { percent: 5, revision: 2 } })
   await check(5, 2)
   assert.deepEqual([...data], [['room', original], ['gate-risk', { percent: 5, revision: 2 }]])
 })

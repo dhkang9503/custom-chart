@@ -6,6 +6,7 @@ import {
   actions,
   comparePlan,
   hasAccountSummary,
+  isRiskDefault,
   syncProblem,
   validRisk,
   type ExchangeDisplay,
@@ -53,6 +54,25 @@ export function useExchange(enabled: boolean) {
     let active = true,
       timer: number | undefined,
       request: AbortController | undefined
+    async function readRisk(controller: AbortController) {
+      try {
+        const result = await fetch('/api/exchange/risk', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...member, command: { action: 'read' } }),
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]),
+          redirect: 'error',
+        })
+        const risk = result.ok && (await result.json())?.risk
+        if (!active || controller !== request || !isRiskDefault(risk)) return
+        setState((prev) =>
+          prev.data ? { ...prev, data: { ...prev.data, risk: latest(prev.data.risk, risk) } } : prev,
+        )
+      } catch {
+        // Retry on the next poll. Never assume a percentage.
+      }
+    }
     async function poll() {
       if (!active || document.hidden) return
       const controller = new AbortController()
@@ -79,9 +99,12 @@ export function useExchange(enabled: boolean) {
             data: {
               ...data,
               display: latest<ExchangeDisplay>(prev.data?.display, data.display),
-              risk: latest<RiskDefault>(prev.data?.risk, data.risk),
+              risk: latest(prev.data?.risk, isRiskDefault(data.risk) ? data.risk : undefined),
             },
           }))
+          // During rollout a snapshot may lack the room preference. Read it
+          // separately without delaying the account, order or position display.
+          if (!isRiskDefault(data.risk)) void readRisk(controller)
           if (data.trading?.active || data.position || data.orders.length) delay = 3000
         } else {
           setState({ status: 'error', problem: syncProblem(res.ok ? 'invalid_data' : data?.reason) })
