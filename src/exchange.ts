@@ -72,6 +72,45 @@ export type ExchangeSnapshot = {
   streaming: boolean
 }
 
+// The summary is visible even when the Gate tab is closed. A partial snapshot
+// must not break the chart or be mistaken for an empty position.
+export function hasAccountSummary(data: ExchangeSnapshot | null | undefined) {
+  const account = data?.account
+  if (
+    !account ||
+    !data ||
+    !Number.isSafeInteger(data.syncedAt) ||
+    data.syncedAt <= 0 ||
+    data.syncedAt > 8.64e15 ||
+    !Array.isArray(data.orders) ||
+    !Array.isArray(data.events)
+  ) {
+    return false
+  }
+  if (
+    ![
+      account.balance,
+      account.equity,
+      account.available,
+      account.positionMargin,
+      account.orderMargin,
+    ].every(Number.isFinite)
+  )
+    return false
+  const p = data.position
+  return (
+    p === null ||
+    (!!p &&
+      (p.side === 'LONG' || p.side === 'SHORT') &&
+      (p.marginMode === 'CROSS' || p.marginMode === 'ISOLATED') &&
+      (p.leverage === null || Number.isFinite(p.leverage)) &&
+      Number.isFinite(p.quantity) &&
+      p.quantity > 0 &&
+      Number.isFinite(p.entryPrice) &&
+      Number.isFinite(p.unrealizedPnl))
+  )
+}
+
 // Only compare a one-way position with a matching plan. Never infer ownership
 // of an order from its price or modify the recorded plan from this estimate.
 export function comparePlan(data: ExchangeSnapshot, trade: Trade) {

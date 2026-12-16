@@ -2,9 +2,14 @@ import { useEffect, useState } from 'react'
 import { Eye, EyeOff, RefreshCw } from 'lucide-react'
 import { getMember } from './room.ts'
 import { kst, type Trade } from './scenario.ts'
-import { actions, comparePlan, type ExchangeSnapshot } from './exchange.ts'
+import {
+  actions,
+  comparePlan,
+  hasAccountSummary,
+  orderPlan,
+  type ExchangeSnapshot,
+} from './exchange.ts'
 import { OrderPanel, JournalRow } from './OrderPanel.tsx'
-import { orderPlan } from './exchange.ts'
 import './exchange.css'
 
 const usd = (x: number | null) =>
@@ -12,7 +17,11 @@ const usd = (x: number | null) =>
 const qty = (x: number) => x.toLocaleString('en-US', { maximumFractionDigits: 8 })
 const time = (x: number) => kst(x).slice(5).replace('T', ' ')
 const side = (value: string) => (value === 'LONG' ? '롱' : '숏')
-type State = { status: 'off' | 'error' | 'ready'; data?: ExchangeSnapshot }
+type State = {
+  status: 'off' | 'error' | 'ready'
+  issue?: 'disabled' | 'denied'
+  data?: ExchangeSnapshot
+}
 
 // Account data lives in memory only, separate from both personal and shared
 // drawings. Clear it when the tab is hidden or the pairing changes.
@@ -20,10 +29,12 @@ export function useExchange(enabled: boolean) {
   const [state, setState] = useState<State>({ status: 'off' })
   const [overlay, show] = useState(false)
   const [refresh, tick] = useState(0)
+  const [refreshing, setRefreshing] = useState(false)
   useEffect(() => {
     const member = getMember()
     if (!enabled || !member) {
       setState({ status: 'off' })
+      setRefreshing(false)
       return
     }
     let active = true,
@@ -47,10 +58,10 @@ export function useExchange(enabled: boolean) {
         const data = await res.json()
         if (!active || controller !== request) return
         if (res.status === 403 || data?.error === 'disabled') {
-          setState({ status: 'off' })
+          setState({ status: 'off', issue: res.status === 403 ? 'denied' : 'disabled' })
           show(false)
           delay = 120000
-        } else if (res.ok && data.fresh && data.account && Array.isArray(data.events)) {
+        } else if (res.ok && data?.fresh === true && hasAccountSummary(data)) {
           setState({ status: 'ready', data })
           if (data.trading?.active) delay = 3000
         } else throw Error()
@@ -61,7 +72,10 @@ export function useExchange(enabled: boolean) {
         }
       } finally {
         clearTimeout(timeout)
-        if (active && request === controller) timer = window.setTimeout(poll, delay)
+        if (active && request === controller) {
+          setRefreshing(false)
+          timer = window.setTimeout(poll, delay)
+        }
       }
     }
     function clear() {
@@ -79,7 +93,8 @@ export function useExchange(enabled: boolean) {
       if (next?.key !== member?.key || next?.room !== member?.room) {
         active = false
         clear()
-        setState({ status: 'off' })
+        setRefreshing(false)
+        setState({ status: 'off', issue: 'denied' })
         show(false)
       }
     }
@@ -93,7 +108,11 @@ export function useExchange(enabled: boolean) {
       window.removeEventListener('storage', pairing)
     }
   }, [enabled, refresh])
-  return { ...state, overlay, show, reload: () => tick((v) => v + 1) }
+  function reload() {
+    setRefreshing(true)
+    tick((v) => v + 1)
+  }
+  return { ...state, overlay, show, reload, refreshing }
 }
 export type ExchangeView = ReturnType<typeof useExchange>
 
