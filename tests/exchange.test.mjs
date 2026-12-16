@@ -368,6 +368,65 @@ async function liveRoom() {
   storage.delete = async (k) => data.delete(k)
   return { env, data, storage, t }
 }
+test('risk defaults sync across members without mutating a pending plan, order or display setting', async () => {
+  const { env, data } = await liveRoom()
+  const keys = [key, peer, id(), id()]
+  const r = data.get('room')
+  r.members = keys.map(digest)
+  r.execution = { ticket: id(), id: 'btc', at: Date.now() }
+  const original = structuredClone(r)
+  const set = (percent, revision, who = key) =>
+    worker.fetch(request('exchange/risk', { room, key: who, command: { percent, revision } }), env)
+  for (const bad of [0, 0.09, 5.01, '3', null, true, undefined])
+    assert.equal((await set(bad, 0)).status, 400)
+  assert.equal((await set(2, -1)).status, 400)
+  assert.equal((await set(2, 0, id())).status, 403)
+  assert.equal(data.has('gate-risk'), false)
+  env.CHART_API.fetch = async (url, options) => {
+    assert.equal(options.method, 'GET')
+    assert.equal(url, api + '/v1/snapshot?symbol=BTCUSDT')
+    return Response.json({ ...payload(), risk: { percent: 1, revision: 20 } })
+  }
+  async function check(percent, revision) {
+    for (const key of keys) {
+      const res = await worker.fetch(request('exchange/snapshot', { room, key }), env)
+      assert.deepEqual((await res.json()).risk, { percent, revision })
+    }
+  }
+  await check(3, 0)
+  assert.equal((await set(0.1, 0)).status, 200)
+  await check(0.1, 1)
+  const conflict = await set(5, 0, peer)
+  assert.equal(conflict.status, 409)
+  assert.deepEqual(await conflict.json(), { risk: { percent: 0.1, revision: 1 } })
+  assert.equal((await set(5, 1, peer)).status, 200)
+  await check(5, 2)
+  assert.deepEqual([...data], [['room', original], ['gate-risk', { percent: 5, revision: 2 }]])
+})
+
+test('risk changes invalidate old previews even with a new plan attached to the old ticket', async () => {
+  const { env, data, storage, t } = await liveRoom()
+  const ticket = id()
+  let calls = 0
+  env.CHART_API.fetch = async (url) => {
+    calls++
+    assert.equal(url, api + '/v1/preview')
+    return Response.json({ ticket, expires: Date.now() + 45000, quote: { orders: [{}] } })
+  }
+  const preview = (plan) => tradeCommand(storage, env, member, 'preview', { plan })
+  const execute = (plan) => tradeCommand(storage, env, member, 'execute', { plan, ticket })
+  assert.equal((await preview(t)).status, 200)
+  for (const risk of [5, 0.1, 0.09, 5.01]) {
+    const next = { ...t, risk }
+    data.get('room').plans = [next]
+    assert.equal((await execute(t)).status, 409)
+    assert.equal((await execute(next)).status, 409)
+    if (risk < 0.1 || risk > 5) assert.equal((await preview(next)).status, 409)
+  }
+  assert.equal(calls, 1)
+  assert.equal(data.get('room').execution, undefined)
+})
+
 test('trading requires a distinct secret, API enablement and current room membership', async () => {
   const { env, data, storage, t } = await liveRoom()
   const input = { plan: t, settings: { count: 5, shape: 'flat', leverage: 10 } }
@@ -505,6 +564,7 @@ test('preview, execution lock, request signature, stale edits and private journa
     )
   assert.equal((await save([])).status, 409)
   assert.equal((await save([{ ...t, stage: '폐기' }])).status, 409)
+  assert.equal((await save([{ ...t, risk: 5 }])).status, 409)
   assert.equal((await save([{ ...t, review: '계획 유지' }])).status, 200)
   assert.equal((await call('manage', { ticket, revision: 1, action: 'cancel' })).status, 200)
   env.CHART_API.fetch = async () => { throw Error('offline') }

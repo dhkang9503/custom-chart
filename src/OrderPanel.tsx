@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { getMember } from './room.ts'
+import { RiskControl } from './RiskControl.tsx'
 import { kst, type Trade } from './scenario.ts'
 import {
   orderPlan,
+  validRisk,
   type ExchangeSnapshot,
   type GridSettings,
   type GuardStatus,
@@ -22,7 +24,7 @@ const reasons: Record<string, string> = {
   invalid: '주문 설정과 가격을 확인해 주세요.',
   expired: '이미 미체결 폐기선에 도달했어요.',
   tick: '호가 단위가 맞지 않거나 분할 가격이 겹쳐요.',
-  risk: '시드 리스크는 최대 3%예요. 손절 폭은 최초 계획보다 넓힐 수 없어요.',
+  risk: '시드 리스크는 0.1~5%예요. 손절 폭은 최초 계획보다 넓힐 수 없어요.',
   deviation: '매집 구간이 Gate 지정가 허용 범위를 벗어났어요.',
   busy: '기존 BTC 포지션 또는 주문이 있어 새로 실행할 수 없어요.',
   leverage: 'Gate에서 적용 가능한 레버리지를 확인해 주세요.',
@@ -99,6 +101,9 @@ export function JournalRow({ item }: { item: RecordEntry }) {
 
 function Grid({
   trade,
+  equity,
+  onRisk,
+  synced,
   preview,
   settings,
   change,
@@ -107,6 +112,9 @@ function Grid({
   confirm,
 }: {
   trade: Trade
+  equity: number
+  onRisk?: (risk: number) => string
+  synced: boolean
   preview?: Preview
   settings: GridSettings
   change: (s: GridSettings) => void
@@ -115,6 +123,8 @@ function Grid({
   confirm: (i: Intent) => void
 }) {
   const [now, setNow] = useState(Date.now())
+  const [editing, setEditing] = useState(false)
+  const [riskError, setRiskError] = useState('')
   useEffect(() => {
     if (!preview) return
     setNow(Date.now())
@@ -127,7 +137,7 @@ function Grid({
     <>
       <div className="ex-row">
         <strong>분할 진입 · {side(trade.side)}</strong>
-        <span>리스크 {trade.risk}%</span>
+        {!onRisk && <span>리스크 {trade.risk}%</span>}
       </div>
       <div className="ex-row">
         <b>
@@ -148,6 +158,20 @@ function Grid({
           : '미체결 폐기선 없음'}
         {trade.deadline ? ' · 재검토 ' + when(trade.deadline) : ''}
       </small>
+      {onRisk && (
+        <RiskControl
+          value={trade.risk}
+          equity={equity}
+          busy={busy}
+          onEditing={(open) => {
+            setEditing(open)
+            setRiskError('')
+            if (open) change(settings)
+          }}
+          apply={(percent) => setRiskError(onRisk(percent))}
+        />
+      )}
+      {riskError && <p role="alert" className="sc-warn">{riskError}</p>}
       <fieldset disabled={busy} className="ex-fields">
         <label>
           레버리지
@@ -184,9 +208,10 @@ function Grid({
       </fieldset>
       <small>매집 초입부터 안쪽 순서 · 증거금은 순자산의 최대 20%</small>
       <small>호가와 겹치는 지정가는 즉시 체결될 수 있어요. 남은 수량은 해당 지정가에 대기합니다.</small>
-      <button disabled={busy} className="ex-wide" onClick={request}>
-        {preview ? '다시 계산' : '주문 미리보기'}
+      <button disabled={busy || editing || !synced || !validRisk(trade.risk)} className="ex-wide" onClick={request}>
+        {!synced ? '공유 저장 확인 중' : preview ? '다시 계산' : '주문 미리보기'}
       </button>
+      {!validRisk(trade.risk) && <small>리스크를 0.1~5%로 변경해 주세요.</small>}
       {preview && q && (
         <>
           <div className="ex-row">
@@ -255,7 +280,7 @@ function Grid({
             </table>
           </div>
           <button
-            disabled={!left || busy}
+            disabled={!left || busy || !synced || editing}
             className="ex-wide ex-live"
             onClick={() =>
               confirm({
@@ -273,6 +298,8 @@ function Grid({
                   settings.leverage +
                   '×' +
                   (q.previousLeverage !== settings.leverage ? '로 배율 변경' : '') +
+                  ' · 리스크 ' + trade.risk + '% · 예상 손실 ' + money(q.loss) +
+                  ' / ' + money(q.riskLimit) + ' USDT' +
                   (q.immediateCount > 0
                     ? ' · 미리보기 호가에서 ' + q.immediateCount + '건 즉시 체결 가능'
                     : ' · 호가 변동 시 즉시 체결 가능') +
@@ -342,7 +369,7 @@ function Manage({
         )
       })}
       <small>
-        전량 체결 예상 · 평단 {money(run.quote.average)} · 최초 손절 −{money(run.quote.loss)} USDT
+        전량 체결 예상 · 평단 {money(run.quote.average)} · 리스크 {run.plan.risk}% · 최초 손절 −{money(run.quote.loss)} USDT
       </small>
       {!!held && run.protected && (
         <small>발동 시 보유 전량 · 현재 {n(held)} BTC · 추가 체결분 포함</small>
@@ -502,16 +529,34 @@ function Manage({
   )
 }
 
-export function OrderPanel({
-  trade,
-  data,
-  reload,
-}: {
+type PanelProps = {
   trade?: Trade
   data: ExchangeSnapshot
   reload: () => void
-}) {
+  synced: boolean
+  onRisk?: (risk: number) => string
+}
+
+export function OrderPanel(props: PanelProps) {
   const [settings, setSettings] = useState<GridSettings>({ count: 10, leverage: 10, shape: 'flat' })
+  const run = props.data.trading?.active
+  // Keep the grid settings but discard every preview and confirmation on plan changes.
+  return (
+    <OrderSession
+      key={run ? run.revision : props.trade && JSON.stringify(orderPlan(props.trade))}
+      {...props}
+      settings={settings}
+      setSettings={setSettings}
+    />
+  )
+}
+
+function OrderSession({
+  trade, data, reload, synced, onRisk, settings, setSettings,
+}: PanelProps & {
+  settings: GridSettings
+  setSettings: (value: GridSettings) => void
+}) {
   const [preview, setPreview] = useState<Preview>()
   const [intent, confirm] = useState<Intent>()
   const [notice, report] = useState('')
@@ -567,6 +612,9 @@ export function OrderPanel({
           trade && (
             <Grid
               trade={trade}
+              equity={data.account.equity}
+              synced={synced}
+              onRisk={onRisk}
               settings={settings}
               preview={preview}
               busy={busy}
@@ -588,7 +636,7 @@ export function OrderPanel({
           <p>{intent.detail}</p>
           <div className="ex-row">
             <button onClick={() => confirm(undefined)}>돌아가기</button>
-            <button className="ex-live" onClick={() => void submit(intent.name, intent.body)}>
+            <button className="ex-live" disabled={intent.name === 'execute' && !synced} onClick={() => void submit(intent.name, intent.body)}>
               {intent.label} 확인
             </button>
           </div>

@@ -180,7 +180,7 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(q["loss"], 690*.03)
                 self.assertLessEqual(q["margin"], 690*.2)
                 self.assertGreater(q["loss"], abs(q["average"]-p["sl"]) * q["quantity"])
-        for plan, grid in [(dict(PLAN, risk=3.1), GRID), (PLAN, dict(GRID, count=101)),
+        for plan, grid in [(dict(PLAN, risk=5.1), GRID), (PLAN, dict(GRID, count=101)),
                            (dict(PLAN, high=48670.1), GRID), (dict(PLAN, tp=PLAN["low"]), GRID),
                            (PLAN, dict(GRID, count=100)), (PLAN,dict(GRID,leverage=200))]:
             with self.assertRaises(Refused):
@@ -188,6 +188,40 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
         q = calc(contract=dict(CONTRACT_DATA, enable_decimal=True, order_size_min="0.1"))
         self.assertGreater(q["quantity"], 0)
         self.assertTrue(all(Decimal(o["price"]) % Decimal(".1") == 0 for o in q["orders"]))
+
+    def test_risk_budget_and_margin_are_independent(self):
+        def size(risk, count=1, account=ACCOUNT, plan=PLAN):
+            return quote(dict(plan, risk=risk), dict(GRID, count=count), CONTRACT_DATA,
+                         POSITION, account, BOOK)
+        for value in [-1, 0, 0.099, 5.001, None, "3", True, float("inf"), float("nan")]:
+            with self.subTest(value=value), self.assertRaises(Refused):
+                size(value)
+        previous = 0
+        for risk in [0.1, 1.25, 3, 3.5, 5]:
+            q = size(risk)
+            self.assertAlmostEqual(q["riskLimit"], 690 * risk / 100)
+            self.assertLessEqual(q["loss"], q["riskLimit"])
+            self.assertGreater(q["quantity"], previous)
+            previous = q["quantity"]
+        with self.assertRaisesRegex(Refused, "minimum"):
+            size(0.1, 10)  # do not round a small grid up to the exchange minimum
+        for available, limit in [(680, 138), (60, 60)]:
+            q = size(5, 10, dict(ACCOUNT, available=str(available)), dict(PLAN, sl=49000))
+            self.assertEqual(q["marginLimit"], limit)
+            self.assertLessEqual(q["margin"], limit)
+            self.assertLess(q["loss"], q["riskLimit"])
+
+    async def test_risk_change_requires_fresh_preview_and_uses_new_sizes(self):
+        old = await self.preview()
+        args = dict(old, plan=dict(PLAN, risk=5))
+        with self.assertRaisesRegex(Refused, "stale"):
+            await self.tr.execute(args)
+        self.assertFalse(self.gate.entries)
+        preview = await self.tr.preview(args)
+        await self.tr.execute(dict(args, ticket=preview["ticket"]))
+        self.assertEqual(self.tr.active["quote"]["riskLimit"], 34.5)
+        self.assertEqual([o["size"] for o in self.gate.entries],
+                         [o["size"] for o in preview["quote"]["orders"]])
 
     def test_long_and_short_immediate_limits_keep_original_prices_and_sizes(self):
         long = dict(PLAN, side="LONG", low=43000, high=43130, tp=44080, sl=42650)

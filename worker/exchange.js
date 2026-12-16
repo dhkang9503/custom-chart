@@ -1,6 +1,6 @@
 import { activeTrade, nextCheck, syncRecords } from '../src/watch.ts'
 import { validPlans } from '../src/scenario.ts'
-import { actions, orderPlan } from '../src/exchange.ts'
+import { actions, defaultRisk, orderPlan, validRisk } from '../src/exchange.ts'
 
 const prefix = '/api/exchange/'
 const resources = new Set([
@@ -92,7 +92,7 @@ export async function exchange(request, env) {
   )
     return denied()
   const hook = resource === 'events'
-  const command = ['display', 'preview', 'execute', 'manage'].includes(resource)
+  const command = ['display', 'risk', 'preview', 'execute', 'manage'].includes(resource)
   if (!hook && !command && !resources.has(resource)) return response({ error: 'unknown' }, 404)
   const size = Number(request.headers.get('Content-Length'))
   if (!size || size > (hook ? 16384 : command ? 4096 : 512)) return response({ error: 'size' }, 413)
@@ -123,20 +123,21 @@ export async function exchange(request, env) {
 
 // Independent of drawing revisions and order execution. No account data is stored here.
 const defaultDisplay = { visible: true, revision: 0 }
-export async function setDisplay(storage, member, input) {
+const initialRisk = { percent: defaultRisk, revision: 0 }
+export async function setPreference(storage, member, resource, input) {
   return storage.transaction(async (tx) => {
     if (!(await tx.get('room'))?.members.includes(member)) return denied()
-    if (
-      typeof input?.visible !== 'boolean' ||
-      !Number.isSafeInteger(input.revision) ||
-      input.revision < 0
-    )
+    const risk = resource === 'risk'
+    const valid = risk ? validRisk(input?.percent) : typeof input?.visible === 'boolean'
+    if (!valid || !Number.isSafeInteger(input.revision) || input.revision < 0)
       return response({ error: 'invalid' }, 400)
-    const current = (await tx.get('gate-display')) ?? defaultDisplay
-    if (current.revision !== input.revision) return response({ display: current }, 409)
-    const display = { visible: input.visible, revision: current.revision + 1 }
-    await tx.put('gate-display', display)
-    return response({ display })
+    const key = risk ? 'gate-risk' : 'gate-display'
+    const current = (await tx.get(key)) ?? (risk ? initialRisk : defaultDisplay)
+    if (current.revision !== input.revision) return response({ [resource]: current }, 409)
+    const revision = current.revision + 1
+    const next = risk ? { percent: input.percent, revision } : { visible: input.visible, revision }
+    await tx.put(key, next)
+    return response({ [resource]: next })
   })
 }
 
@@ -209,6 +210,7 @@ export async function readExchange(storage, env, member, resource) {
         throw new ApiFailure('invalid_data')
       for (const k of ['account', 'position', 'orders', 'fills', 'history']) payload[k] = data[k]
       payload.display = (await storage.get('gate-display')) ?? defaultDisplay
+      payload.risk = (await storage.get('gate-risk')) ?? initialRisk
       payload.canTrade = data.enabled === true && tradingConfigured(env)
       if (data.trading) {
         payload.trading = data.trading
@@ -302,7 +304,7 @@ export async function tradeCommand(storage, env, member, resource, input) {
         return
       return { member, ticket, action, revision, id, percent, tp, sl }
     }
-    if (room.execution || t.stage !== '대기' || !unchanged(t, input.plan)) return
+    if (room.execution || t.stage !== '대기' || !validRisk(t.risk) || !unchanged(t, input.plan)) return
     const plan = orderPlan(t)
     if (resource === 'preview') {
       const { count, leverage, shape } = input.settings ?? {}

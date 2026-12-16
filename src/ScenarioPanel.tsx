@@ -1,6 +1,6 @@
 import { activeTrade, isLive, type Observation } from './watch.ts'
 import { JournalRow } from './OrderPanel.tsx'
-import { orderPlan } from './exchange.ts'
+import { defaultRisk, orderPlan, validRisk } from './exchange.ts'
 import { ExchangePanel, type ExchangeView } from './ExchangePanel.tsx'
 import { probeMonitor } from './room.ts'
 import { useLayoutEffect, useRef, useState } from 'react'
@@ -133,6 +133,8 @@ function EditorForm({
   const t = o?.kind === 'trade' ? o : undefined
   const fromFibs = kind === 'macro' ? drawingFractal(ctx.drawings) : undefined
   const macro = kind === 'macro'
+  const initialRisk = t?.risk ?? ctx.exchange.data?.risk?.percent ??
+    (!ctx.shared || ctx.exchange.issue ? defaultRisk : undefined)
   const [fields, set] = useState({
     title: o?.title ?? '',
     period: o?.period ?? (macro ? '1W' : ['1D', '1W'].includes(ctx.period) ? '4H' : ctx.period),
@@ -152,8 +154,17 @@ function EditorForm({
     trigger: t?.trigger ?? '이하',
     deadline: t?.deadline ? kst(t.deadline) : '',
     avg: fmt(t?.avg),
-    risk: fmt(t?.risk ?? 3),
+    risk: fmt(initialRisk),
   })
+  // An editor can open before the first account snapshot. Never replace a
+  // value the trader has already typed with a later poll from another device.
+  const [awaitingRisk, waitRisk] = useState(!fields.risk)
+  useLayoutEffect(() => {
+    if (awaitingRisk && initialRisk !== undefined) {
+      set((old) => ({ ...old, risk: fmt(initialRisk) }))
+      waitRisk(false)
+    }
+  }, [awaitingRisk, initialRisk])
   const [path, setPath] = useState<Point[]>(m?.path ?? [])
   const [fractal, attach] = useState(m?.fractal)
   const [error, report] = useState('')
@@ -161,6 +172,7 @@ function EditorForm({
   const [id] = useState(() => o?.id ?? crypto.randomUUID())
   const [created] = useState(() => o?.created ?? Date.now())
   const change = (k: keyof typeof fields, v: string) => {
+    if (k === 'risk') waitRisk(false)
     set((old) => ({ ...old, [k]: v }))
     report('')
   }
@@ -254,6 +266,10 @@ function EditorForm({
     )
   }
   function submit(gate = false) {
+    if (plan.kind === 'trade' && plan.stage === '대기' && !validRisk(plan.risk)) {
+      report('시드 리스크를 0.1~5% 범위에서 입력해 주세요.')
+      return
+    }
     const issue = problem(plan)
     if (issue) {
       report(issue)
@@ -430,7 +446,13 @@ function EditorForm({
               {priceField('avg', '예상 평단', '자동 · 중간값')}
               <label>
                 시드 리스크 (%)
-                <input {...bind('risk')} inputMode="decimal" maxLength={8} />
+                <input
+                  {...bind('risk')}
+                  inputMode="decimal"
+                  placeholder="0.1~5"
+                  maxLength={8}
+                  disabled={ctx.records.some((r) => r.id === t?.id && r.executing)}
+                />
               </label>
             </div>
             {ready && (
@@ -988,7 +1010,14 @@ export default function ScenarioPanel(ctx: Props) {
             </div>
             {gate ? (
               <div className="sc-scroll" key="gate">
-                <ExchangePanel view={ctx.exchange} trade={live} />
+                <ExchangePanel
+                  view={ctx.exchange}
+                  trade={live}
+                  synced={!ctx.conflict && ctx.status === '공유 저장 완료'}
+                  onRisk={live && !ctx.records.some((r) => r.id === live.id && r.executing)
+                    ? (risk) => update({ ...live, risk, updated: Date.now() }, false, live)
+                    : undefined}
+                />
               </div>
             ) : (
               <div className="sc-scroll" key={String(archive)}>
