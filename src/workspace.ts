@@ -3,6 +3,8 @@ import {
   applyResult,
   checkTrade,
   legacyResult,
+  missingPages,
+  MINUTE,
   nextCheck,
   syncRecords,
   type Observation,
@@ -339,6 +341,51 @@ function useSharedWorkspace() {
   const base = useRef(original)
   const remote = useRef<Snapshot | undefined>(undefined)
   const busy = useRef(false)
+  const checking = useRef(false)
+  const retryAfter = useRef(0)
+  async function assist(snap: Snapshot) {
+    const at = snap.watchTime
+    const t = activeTrade(current.current.plans ?? [])
+    const r = t && snap.records?.find((v) => v.id === t.id)
+    if (
+      !at ||
+      !t ||
+      !r?.failure ||
+      r.ended ||
+      checking.current ||
+      at < retryAfter.current ||
+      dirty() ||
+      remote.current ||
+      document.hidden
+    )
+      return
+    const until = Math.min(
+      Math.floor(r.cursor / MINUTE) * MINUTE + MINUTE,
+      t.stage === '대기' && !r.touched && t.deadline ? t.deadline : Infinity,
+    )
+    if (at < until + 3000) return
+    checking.current = true
+    retryAfter.current = at + 30000
+    try {
+      const backfill = await missingPages(t, r, at)
+      if (
+        !backfill ||
+        stopped.current ||
+        dirty() ||
+        base.current.revision !== snap.revision ||
+        remote.current
+      )
+        return
+      // The normal sync loop reads the result. A simultaneous save or a
+      // second client's replay cannot overwrite the newer room.
+      await requestRoom(member!, 'backfill', { revision: snap.revision, backfill })
+      retryAfter.current = at + 3000
+    } catch {
+      // Keep the server cursor intact. Re-check after the retry delay.
+    } finally {
+      checking.current = false
+    }
+  }
   const stopped = useRef(false)
   const dirty = () =>
     JSON.stringify(current.current.drawings) !== JSON.stringify(base.current.drawings) ||
@@ -423,6 +470,7 @@ function useSharedWorkspace() {
       })
       if (stopped.current) return
       setCount(snap.count)
+      if (!sending && !snap.drawings) void assist(snap)
       setServerWatch(
         snap.monitor === 1 || !!snap.records || (!!base.current.records?.length && !snap.drawings),
       )

@@ -5,6 +5,7 @@ import {
   applyResult,
   checkTrade,
   probeMarket,
+  replayPages,
   nextCheck,
   syncRecords,
 } from '../src/watch.ts'
@@ -93,7 +94,7 @@ export class DrawingRoom {
   }
 
   async fetch(request) {
-    const { action, key, ticket, revision, drawings, plans, checkMarket, monitor } =
+    const { action, key, ticket, revision, drawings, plans, checkMarket, monitor, backfill } =
       await request.json()
     const member = await digest(key)
     if (action === 'probe' || (action === 'read' && checkMarket === true)) {
@@ -120,7 +121,7 @@ export class DrawingRoom {
       const snapshot = (status = 200) =>
         reply(
           {
-            ...(monitor === 1 ? { monitor: 1 } : {}),
+            ...(monitor === 1 ? { monitor: 1, watchTime: now } : {}),
             revision: r.revision,
             count: r.members.length,
             ...(r.records?.length
@@ -154,6 +155,27 @@ export class DrawingRoom {
         await tx.put('room', r)
       }
       switch (action) {
+        case 'backfill': {
+          if (revision !== r.revision) return snapshot(409)
+          const t = activeTrade(r.plans ?? [])
+          const prior = t && r.records?.find((v) => v.id === t.id)
+          if (!prior?.failure) return snapshot()
+          const next = await replayPages(t, prior, now, backfill)
+          if (!next) return snapshot()
+          r.records = r.records.map((v) => (v.id === t.id ? next : v))
+          const updated = applyResult(r.plans, next)
+          if (updated !== r.plans) {
+            r.revision++
+            r.plans = updated
+            await tx.deleteAlarm()
+          } else {
+            // Continue on the next connected read until the normal source
+            // recovers. Do not turn a denial into frequent requests.
+            next.failure = prior.failure
+            if (!(await tx.getAlarm())) await tx.setAlarm(nextCheck(t, next, now))
+          }
+          break
+        }
         case 'read':
         case 'join':
         case 'create':

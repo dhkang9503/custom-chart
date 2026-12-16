@@ -1,3 +1,4 @@
+import { missingPages, replayPages } from '../src/watch.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -224,4 +225,88 @@ test('legacy rooms can still share the closure and reason without losing review 
   const long = { ...t, review: '가'.repeat(800) }
   assert.equal(legacyResult([long], r)[0].review, long.review)
   assert.equal(legacyResult([long], r)[0].stage, '폐기')
+})
+
+test('backfill rejects stale/future pages, keeps a touched entry and uses the same cursor on retry', async () => {
+  const t = short,
+    at = start + 2 * M + 4000
+  const r = { ...rec(), failure: 'HTTP 403' }
+  const packet = await missingPages(t, r, at, async () => [bar(start, 84, 102), bar(start + M, 75)])
+  assert.equal((await replayPages(t, r, at, packet)).touched, start)
+  for (const p of [
+    { ...packet, id: 'x' },
+    { ...packet, at: at + 1 },
+    { ...packet, cursor: start + 1 },
+    { ...packet, pages: [] },
+    { ...packet, pages: [{ path: 'invalid', rows: [] }] },
+    { ...packet, pages: [{ ...packet.pages[0], rows: [bar(start + M)] }] },
+  ])
+    assert.equal(await replayPages(t, r, at, p), undefined)
+  assert.equal(await replayPages(t, { ...r, failure: undefined }, at, packet), undefined)
+  assert.equal(
+    await missingPages(t, r, at, async () => {
+      throw Error('offline')
+    }),
+    undefined,
+  )
+  assert.equal(r.cursor, start)
+})
+
+test('only a paired device can help after a failed alarm, no stale or duplicate closure', async (t) => {
+  let now = start + 5000,
+    data,
+    alarm
+  const tx = {
+    get: async () => structuredClone(data),
+    put: async (_, r) => {
+      data = structuredClone(r)
+    },
+    getAlarm: async () => alarm,
+    setAlarm: async (v) => {
+      alarm = v
+    },
+    deleteAlarm: async () => {
+      alarm = null
+    },
+  }
+  const server = new DrawingRoom({ storage: { ...tx, transaction: (fn) => fn(tx) } })
+  const send = (action, fields = {}) =>
+    server.fetch(
+      new Request('https://test/', {
+        method: 'POST',
+        body: JSON.stringify({ action, key: 'a'.repeat(32), monitor: 1, ...fields }),
+      }),
+    )
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(globalThis, 'fetch', async () => new Response('', { status: 403 }))
+  await send('create')
+  await send('save', { revision: 1, plans: [short], drawings: [] })
+  now = alarm
+  await server.alarm()
+  assert.equal(data.records[0].failure, 'HTTP 403')
+  assert.equal(alarm, now + M * 15)
+  const snapshot = await (await send('read', { revision: 2 })).json()
+  const startPage = await missingPages(short, snapshot.records[0], snapshot.watchTime, async () =>
+    ticks(start + 5000, [90, 88]),
+  )
+  assert.equal(
+    (await send('backfill', { key: 'b'.repeat(32), revision: 2, backfill: startPage })).status,
+    403,
+  )
+  assert.equal((await send('backfill', { revision: 2, backfill: startPage })).status, 200)
+  assert.equal(data.records[0].cursor, start + M)
+  assert.equal(data.records[0].failure, 'HTTP 403')
+  now += M
+  const finalPage = await missingPages(short, data.records[0], now, async (url) =>
+    url.startsWith('klines') ? [bar(start + M, 77)] : ticks(start + M, [90, 79, 78]),
+  )
+  await send('backfill', { revision: 2, backfill: finalPage })
+  assert.equal(data.plans[0].stage, '폐기')
+  assert.equal(data.records[0].exit, 79)
+  assert.equal(data.records[0].original.reason, '처음')
+  assert.equal(data.records[0].cause, '폐기선 도달')
+  assert.equal(data.records[0].failure, undefined)
+  assert.equal(alarm, null)
+  assert.equal((await send('backfill', { revision: 2, backfill: finalPage })).status, 409)
+  assert.equal(data.revision, 3)
 })

@@ -68,7 +68,7 @@ export function syncRecords(old: Plan[], plans: Plan[], records: Observation[], 
     })
 }
 export function nextCheck(t: Trade, r: Observation, now: number) {
-  if (r.failure) return now + 30000
+  if (r.failure) return now + (/^HTTP (403|418|429|451)$/.test(r.failure) ? 15 * MINUTE : 30000)
   const target = Math.min(
     floor(r.cursor) + MINUTE,
     pending(t, r) && t.deadline ? t.deadline : Infinity,
@@ -287,4 +287,72 @@ export function legacyResult(plans: Plan[], r: Observation): Plan[] {
       : p,
   )
   return validPlans(annotated) ? annotated : updated
+}
+
+// Only a paired editor can supply missing public bars. The Worker replays the
+// bounded pages against its own cursor, plan and clock. Clients cannot set
+// lifecycle fields, edit the original plan, or replace unrelated records.
+type Page = { path: string; rows: number[][] }
+export type Backfill = {
+  id: string
+  at: number
+  cursor: number
+  nextId?: number
+  pages: Page[]
+}
+export async function missingPages(
+  t: Trade,
+  prior: Observation,
+  at: number,
+  read: Reader = getMarket,
+) {
+  if (!prior.failure || prior.ended) return
+  const pages: Page[] = []
+  const next = await checkTrade(t, prior, at, async (path) => {
+    const data = await read(path)
+    const rows = path.startsWith('klines?')
+      ? data.map((item) => (item as unknown[]).slice(0, 7).map(Number))
+      : data.map((item) => {
+          const tick = item as { a: number; T: number; p: string }
+          return [tick.a, tick.T, Number(tick.p)]
+        })
+    pages.push({ path, rows })
+    return data
+  })
+  if (next.failure || !pages.length || JSON.stringify(pages).length > 204 * 1024) return
+  return { id: t.id, at, cursor: prior.cursor, nextId: prior.nextId, pages }
+}
+export async function replayPages(t: Trade, prior: Observation, now: number, packet: Backfill) {
+  if (
+    !prior.failure ||
+    prior.ended ||
+    t.id !== packet?.id ||
+    prior.cursor !== packet.cursor ||
+    prior.nextId !== packet.nextId ||
+    !Number.isSafeInteger(packet.at) ||
+    packet.at > now ||
+    packet.at < prior.cursor ||
+    now - packet.at > 120000 ||
+    !Array.isArray(packet.pages) ||
+    !packet.pages.length ||
+    packet.pages.length > 5
+  )
+    return
+  let i = 0
+  const result = await checkTrade(t, prior, packet.at, async (path) => {
+    const page = packet.pages[i++]
+    const bars = path.startsWith('klines?')
+    if (
+      path !== page?.path ||
+      !Array.isArray(page.rows) ||
+      page.rows.length > 1000 ||
+      !page.rows.every(
+        (v) => Array.isArray(v) && v.length === (bars ? 7 : 3) && v.every(Number.isFinite),
+      )
+    )
+      throw Error('incomplete')
+    return bars ? page.rows : page.rows.map(([a, T, p]) => ({ a, T, p }))
+  })
+  if (i !== packet.pages.length || result.failure) return
+  return result
 }

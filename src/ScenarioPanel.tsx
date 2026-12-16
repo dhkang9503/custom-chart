@@ -669,7 +669,9 @@ export default function ScenarioPanel(ctx: Props) {
                 <b>
                   {t.stage === '대기'
                     ? ctx.serverWatch
-                      ? '서버 감시'
+                      ? r.failure
+                        ? '기기에서 보완 중'
+                        : '서버 감시'
                       : '기기 감시'
                     : '자동 폐기 해제'}
                 </b>
@@ -679,7 +681,11 @@ export default function ScenarioPanel(ctx: Props) {
               <p>자동 폐기 보류 중이에요. 실제 체결 여부를 확인하고 아래에서 상태를 바꿔 주세요.</p>
             )}
             {!archive && r.failure && (
-              <p className="sc-warn">시세 확인 지연 · {r.failure} · 누락 구간 재시도 중</p>
+              <p className="sc-warn">
+                {ctx.shared && ctx.serverWatch
+                  ? '서버 ' + r.failure + ' · 앱에서 누락 구간을 확인해요.'
+                  : '시세 확인 지연 · ' + r.failure + ' · 재시도 중'}
+              </p>
             )}
             {r.cause && (
               <p className="sc-warn">
@@ -955,7 +961,7 @@ export default function ScenarioPanel(ctx: Props) {
                           (ctx.serverWatch === undefined
                             ? '공유 서버 확인 중'
                             : ctx.serverWatch
-                              ? '앱을 닫아도 1분 단위로 확인해요.'
+                              ? '서버가 1분마다 확인해요. 수신이 지연되면 앱을 다시 열 때 확인해요.'
                               : '서버 감시 대기 · 기기에서 확인하고 다시 열면 누락된 구간도 확인해요.')}
                       </small>
                     </>

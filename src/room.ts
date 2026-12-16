@@ -1,4 +1,4 @@
-import { probeMarket, type Observation } from './watch.ts'
+import { probeMarket, type Observation, type Backfill } from './watch.ts'
 import { validPlans, type Plan } from './scenario.ts'
 import { type Drawing, type View, DAY, SPLIT, START, PAST_END } from './model.ts'
 
@@ -6,6 +6,7 @@ export type Member = { room: string; key: string }
 export type Snapshot = {
   revision: number
   monitor?: number
+  watchTime?: number
   count: number
   records?: Observation[]
   drawings: Drawing[]
@@ -52,8 +53,14 @@ export function splitInvite(input: string) {
 }
 export async function requestRoom(
   member: Member,
-  action: 'create' | 'join' | 'invite' | 'unlink' | 'read' | 'save',
-  fields: { ticket?: string; revision?: number; drawings?: Drawing[]; plans?: Plan[] } = {},
+  action: 'create' | 'join' | 'invite' | 'unlink' | 'read' | 'save' | 'backfill',
+  fields: {
+    backfill?: Backfill
+    ticket?: string
+    revision?: number
+    drawings?: Drawing[]
+    plans?: Plan[]
+  } = {},
 ) {
   const result = await fetch('/api/drawing-room', {
     method: 'POST',
@@ -165,9 +172,12 @@ export async function probeMonitor() {
         ? '서버 감시 대기 · 이 기기에서 1분봉과 체결 내역 수신 확인'
         : '서버 감시 대기 · 기기 시세 확인 실패 · ' + (local.error ?? '데이터 누락')
     }
-    return value.ok
-      ? '서버에서 바이낸스 1분봉과 체결 내역 수신 확인'
-      : '서버 시세 확인 실패 · ' + (value.error ?? '데이터 누락')
+    if (value.ok) return '서버에서 바이낸스 1분봉과 체결 내역 수신 확인'
+    const reason = '서버 ' + (value.error ?? '데이터 누락')
+    const device = await probeMarket(Date.now())
+    return device.ok
+      ? reason + ' · 기기 수신 정상. 앱을 다시 열면 빠진 구간을 확인해요.'
+      : reason + ' · 기기 시세 지연. 확인 전까지 폐기를 보류해요.'
   } catch {
     return '서버 시세 확인 실패 · 네트워크 오류'
   }
