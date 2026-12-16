@@ -4,7 +4,7 @@ import json
 import secrets
 import time
 
-from gate import CONTRACT, GateError, oid
+from gate import CONTRACT, ERROR_LABELS, GateError, oid
 from sizing import Refused, dec, entry_book, fmt, positive, quote, require, validate_levels
 
 
@@ -98,6 +98,17 @@ class Trading:
             "planId": s["plan"]["id"], "tp": s["plan"]["tp"], "sl": s["plan"]["sl"],
         }
 
+    @staticmethod
+    def guard_errors(s):
+        errors = {}
+        for leg, label in s.get("rejectedGuards", {}).items():
+            if leg in ("TP", "SL"):
+                reason = label if label in ERROR_LABELS else "GATE_REJECTED"
+                info = s.get("guardFailure", {}).get(leg, {})
+                fields = ", ".join(info.get("fields", []))
+                errors[leg] = " · ".join(filter(None, (str(info.get("status", "")), reason, fields)))
+        return errors
+
     def summary(self):
         rows = self.db.execute("""SELECT data FROM executions WHERE state='done'
                                  ORDER BY stamp DESC LIMIT 250""")
@@ -107,7 +118,8 @@ class Trading:
             journal.append({"ticket": s["ticket"], "planId": s["plan"]["id"],
                             "stage": s["stage"], "ended": s["ended"], "cause": s["cause"],
                             "loss": s["quote"]["loss"], "profit": s["quote"]["profit"],
-                            "average": s["quote"]["average"], "result": s.get("result")})
+                            "average": s["quote"]["average"], "result": s.get("result"),
+                            "guardErrors": self.guard_errors(s)})
         s = self.active
         active = None
         if s:
@@ -115,6 +127,7 @@ class Trading:
                 "ticket", "plan", "settings", "stage", "warning", "failed", "protected", "stopping",
                 "revision", "open", "held", "quote", "pendingClose", "protection",
             )}
+            active["guardErrors"] = self.guard_errors(s)
         return {"active": active, "journal": journal}
 
     async def calculate(self, plan, settings):
@@ -414,6 +427,7 @@ class Trading:
             if error.status in (400, 401, 403, 404, 422):
                 del s["pendingGuards"][kind]
                 s.setdefault("rejectedGuards", {})[kind] = error.label
+                s.setdefault("guardFailure", {})[kind] = {"status": error.status, "fields": error.fields}
                 self.save(s)
             raise
         key = "trigger:" + oid(result["id"])

@@ -15,6 +15,9 @@ type Order = {
   price: number
   triggerPrice: number | null
   triggerRule: number | null
+  orderType?: string
+  timeInForce?: string
+  triggerBasis?: number
   reduceOnly: boolean
   closeAll: boolean
   quantity: number
@@ -208,11 +211,13 @@ export type Run = {
   held: number
   protected: boolean
   protection?: Record<'TP' | 'SL', GuardStatus>
+  guardErrors?: Partial<Record<'TP' | 'SL', string>>
   warning?: string
   stopping?: string
   failed: number[]
 }
 export type RecordEntry = {
+  guardErrors?: Run['guardErrors']
   ticket: string
   planId: string
   ended: number
