@@ -126,7 +126,13 @@ export class DrawingRoom {
       if (!room?.members.includes(member)) return denied()
       return reply({ monitor: 1, ...(await probeMarket(Date.now())) })
     }
-    const invite = typeof ticket === 'string' && token.test(ticket) ? await digest(ticket) : null
+    // Older clients submit their own ticket. New clients request one without
+    // having to generate a second credential in the browser.
+    const issue = action === 'invite' && ticket === undefined
+    const candidate = issue ? crypto.randomUUID().replaceAll('-', '') : ticket
+    const invite =
+      typeof candidate === 'string' && token.test(candidate) ? await digest(candidate) : null
+    const notMember = () => issue ? reply({ error: 'not_member' }, 403) : denied()
     if (
       action === 'save' &&
       (!validDrawings(drawings) ||
@@ -138,7 +144,7 @@ export class DrawingRoom {
       let r = await tx.get('room')
       const now = Date.now()
       if (!r) {
-        if (action !== 'create') return denied()
+        if (action !== 'create') return notMember()
         r = { members: [member], revision: 1, drawings: [] }
         await tx.put('room', r)
       }
@@ -176,7 +182,7 @@ export class DrawingRoom {
         await tx.put('room', r)
         return snapshot()
       }
-      if (!r.members.includes(member)) return denied()
+      if (!r.members.includes(member)) return notMember()
       // Adopt already-saved plans when upgrading an existing pair.
       if (!r.records && r.plans?.some((p) => p.kind === 'trade') && validPlans(r.plans)) {
         r.records = syncRecords(r.plans, r.plans, [], now)
@@ -211,10 +217,16 @@ export class DrawingRoom {
         case 'create':
           return snapshot()
         case 'invite':
-          if (r.members.length >= ROOM_CAPACITY || !invite || r.members.includes(invite))
-            return denied()
+          if (r.members.length >= ROOM_CAPACITY)
+            return issue ? reply({ error: 'room_full' }, 409) : denied()
+          if (!invite || r.members.includes(invite)) return denied()
           r.invite = invite
           r.deadline = now + 86400000
+          if (issue) {
+            // Keep the plaintext ticket out of storage and all room snapshots.
+            await tx.put('room', r)
+            return reply({ ticket: candidate })
+          }
           break
         case 'expireInvite':
           delete r.invite

@@ -1,7 +1,7 @@
 import { ROOM_CAPACITY } from './roomLimits.ts'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Users, Copy, Crosshair, ArrowLeft, Link2, Plus, Unlink2, Upload } from 'lucide-react'
-import { connect, getMember, randomId, requestRoom, switchChart } from './room.ts'
+import { connect, getMember, issueInvite, requestRoom, switchChart } from './room.ts'
 import { personalDrawings, shared } from './workspace.ts'
 
 export default function Sharing({
@@ -22,6 +22,8 @@ export default function Sharing({
   const member = getMember()
   const [link, setLink] = useState(incoming ?? '')
   const [generated, show] = useState('')
+  const linkInput = useRef<HTMLInputElement>(null)
+  const [inviteMessage, setInviteMessage] = useState('')
   const [busy, wait] = useState(false)
   const [message, note] = useState('')
   const [joining, join] = useState(incoming !== undefined)
@@ -29,6 +31,7 @@ export default function Sharing({
   useEffect(() => {
     show('')
     note('')
+    setInviteMessage('')
     ask(undefined)
   }, [count])
   const pending = status === '공유 저장 대기'
@@ -49,16 +52,26 @@ export default function Sharing({
     }
   }
   async function invite() {
-    const ticket = randomId()
-    await requestRoom(member!, 'invite', { ticket })
-    show(location.origin + '/#join=' + member!.room + '.' + ticket)
+    if (!member) return setInviteMessage('연결된 브라우저에서 다시 열어 주세요.')
+    show('')
+    setInviteMessage('연결 링크를 만들고 있어요.')
+    try {
+      show(await issueInvite(member))
+      setInviteMessage('')
+    } catch (e) {
+      setInviteMessage(e instanceof Error ? e.message : '연결 링크를 만들지 못했어요.')
+    }
   }
   async function copy() {
     try {
       await navigator.clipboard.writeText(generated)
-      note('복사했어요. 상대 기기에서 열어 주세요.')
+      setInviteMessage('링크를 복사했어요. 연결할 기기에서 열어 주세요.')
     } catch {
-      note('링크를 길게 눌러 복사해 주세요.')
+      const input = linkInput.current
+      input?.focus()
+      input?.select()
+      if (input) input.setSelectionRange(0, input.value.length)
+      setInviteMessage('자동 복사가 차단됐어요. 선택된 링크를 길게 눌러 복사해 주세요.')
     }
   }
   return (
@@ -125,6 +138,7 @@ export default function Sharing({
                   {generated && (
                     <>
                       <input
+                        ref={linkInput}
                         aria-label="일회용 연결 링크"
                         value={generated}
                         readOnly
@@ -136,12 +150,14 @@ export default function Sharing({
                       </button>
                     </>
                   )}
+                  {inviteMessage && <p className="caution" role="status">{inviteMessage}</p>}
                   <button
                     className="option"
                     disabled={busy}
                     onClick={() => run(async () => {
                       await requestRoom(member!, 'expireInvite')
                       show('')
+                      setInviteMessage('')
                       note('기존 연결은 유지하고 초대 링크만 만료시켰어요.')
                     })}
                   >
@@ -247,7 +263,7 @@ export default function Sharing({
           </p>
         </>
       )}
-      {(busy || message) && (
+      {((busy && !inviteMessage) || message) && (
         <p className="caution" role="status">
           {busy ? '연결 중…' : message}
         </p>
