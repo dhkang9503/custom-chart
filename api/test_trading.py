@@ -181,7 +181,7 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(q["margin"], 690*.2)
                 self.assertGreater(q["loss"], abs(q["average"]-p["sl"]) * q["quantity"])
         for plan, grid in [(dict(PLAN, risk=3.1), GRID), (PLAN, dict(GRID, count=101)),
-                           (dict(PLAN, high=48670.1), GRID), (dict(PLAN, tp=46000), GRID),
+                           (dict(PLAN, high=48670.1), GRID), (dict(PLAN, tp=PLAN["low"]), GRID),
                            (PLAN, dict(GRID, count=100)), (PLAN,dict(GRID,leverage=200))]:
             with self.assertRaises(Refused):
                 calc(plan, grid)
@@ -203,10 +203,62 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertAlmostEqual(q["immediateQuantity"], sum(o["quantity"] for o in q["orders"][:count]))
                 baseline = baseline or q["orders"]
                 self.assertEqual(q["orders"], baseline)
-            for level, reason in [("sl","stopReached"), ("tp","targetReached")]:
-                book = dict(BOOK, last=str(plan[level]), **{field: str(plan[level])})
-                with self.assertRaisesRegex(Refused, reason):
-                    quote(plan, GRID, CONTRACT_DATA, POSITION, ACCOUNT, book)
+            book = dict(BOOK, last=str(plan["sl"]), **{field: str(plan["sl"])})
+            with self.assertRaisesRegex(Refused, "stopReached"):
+                quote(plan, GRID, CONTRACT_DATA, POSITION, ACCOUNT, book)
+
+    def test_pre_entry_target_is_not_an_invalidation_for_resting_limits(self):
+        long = dict(PLAN, side="LONG", low=43000, high=43130, tp=44080, sl=42650,
+                    trigger="이상", cancel=44440)
+        for plan, after, edge, first in [
+            (long, 44200, "lowest_ask", long["high"]),
+            (PLAN, 44000, "highest_bid", PLAN["low"]),
+        ]:
+            for price in (plan["tp"], after):
+                book = dict(BOOK, last=str(price), highest_bid=str(price-1), lowest_ask=str(price+1))
+                q = quote(plan, GRID, CONTRACT_DATA, POSITION, ACCOUNT, book)
+                self.assertEqual(q["immediateCount"], 0)
+                self.assertEqual(len(q["orders"]), 10)
+                # Reject inconsistent quotes that would cross the entry and TP together.
+                with self.assertRaisesRegex(Refused, "targetReached"):
+                    quote(plan, GRID, CONTRACT_DATA, POSITION, ACCOUNT, {**book, edge: str(first)})
+
+    async def test_resting_short_below_target_gets_exits_only_on_fill(self):
+        args = dict(plan=PLAN.copy(), settings=GRID, member=ACTOR)
+        async def latest(params):
+            return [dict(a=1, T=clock(), p="44000")]
+        self.tr.market = latest
+        self.gate.book.update(highest_bid="43999.9", lowest_ask="44000", last="44000")
+        preview = await self.tr.preview(args)
+        self.assertEqual(preview["quote"]["immediateCount"], 0)
+        self.assertFalse(self.gate.writes)
+        await self.tr.execute(dict(args, ticket=preview["ticket"]))
+        await self.svc.refresh()
+        self.assertEqual(len(self.gate.entries), 10)
+        self.assertEqual([o["price"] for o in self.gate.entries],
+                         [o["price"] for o in preview["quote"]["orders"]])
+        self.assertTrue(all(int(o["size"]) < 0 and o["tif"] == "gtc" for o in self.gate.entries))
+        self.assertFalse(self.gate.triggers)
+        self.gate.book.update(highest_bid="48669.9", lowest_ask="48670", last="48670")
+        self.gate.fill_entry(1)
+        await self.svc.refresh()
+        await self.svc.refresh()
+        self.assertTrue(self.tr.active["protected"])
+        self.assertEqual(sorted(o["trigger"]["price"] for o in self.gate.triggers), ["44750", "51200"])
+
+    async def test_flat_across_batches_and_cancel_line_still_checked_at_execute(self):
+        self.gate.book.update(highest_bid="43999", lowest_ask="44001", last="44000")
+        args = await self.preview(count=12)
+        async def expired(params):
+            return [dict(a=1, T=clock(), p=str(PLAN["cancel"]))]
+        self.tr.market = expired
+        with self.assertRaisesRegex(Refused, "expired"):
+            await self.tr.execute(args)
+        self.assertFalse(self.gate.writes)
+        self.tr.market = market
+        await self.start(count=12)
+        self.assertEqual(len(self.gate.entries), 12)
+        self.assertFalse(self.gate.triggers)
 
     async def test_price_crossing_during_preview_does_not_block_long_entries(self):
         plan = dict(PLAN, side="LONG", low=43000, high=43130, tp=44080, sl=42650,
@@ -637,6 +689,9 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
                 await self.manage("retryGuards", **bad)
         self.gate.book.update(last="51201")
         with self.assertRaisesRegex(Refused, "stopReached"):
+            await self.manage("retryGuards", **args)
+        self.gate.book.update(last=str(PLAN["tp"]))
+        with self.assertRaisesRegex(Refused, "targetReached"):
             await self.manage("retryGuards", **args)
         self.gate.book.update(last="46000")
         self.gate.triggers.append(dict(self.tr.guard_body(PLAN, "SL"), id=1234,
