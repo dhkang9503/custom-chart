@@ -15,6 +15,21 @@ PREFIX = "/api/v4/futures/usdt/"
 REST = "https://api.gateio.ws"
 WS = "wss://fx-ws.gateio.ws/v4/ws/usdt"
 CHANNELS = ("futures.orders", "futures.usertrades", "futures.positions")
+READ_ROUTES = {"contracts", "accounts", "positions", "orders", "price_orders",
+               "my_trades_timerange", "position_close", "orders_timerange"}
+ERROR_LABELS = {"INVALID_KEY", "INVALID_SIGNATURE", "IP_FORBIDDEN", "READ_ONLY",
+                "REQUEST_EXPIRED", "MISSING_REQUIRED_HEADER", "INVALID_PARAM_VALUE",
+                "INVALID_PARAMETER", "INVALID_CREDENTIALS", "FORBIDDEN", "ACCOUNT_LOCKED",
+                "USER_NOT_FOUND", "POSITION_NOT_FOUND", "TOO_MANY_REQUESTS", "UNAUTHORIZED"}
+
+
+class GateError(RuntimeError):
+    def __init__(self, status, endpoint, label):
+        super().__init__(f"Gate HTTP {status}")
+        route = endpoint.split("/", 1)[0]
+        self.route = route if route in READ_ROUTES else "other"
+        self.status = status
+        self.label = label if isinstance(label, str) and label in ERROR_LABELS else "other"
 
 
 def sign(secret, message):
@@ -67,11 +82,16 @@ class Gate:
             headers["x-gate-exptime"] = str(int(time.time() * 1000) + 5000)
         async with self.session.request(method, url, data=payload or None, headers=headers,
                                         allow_redirects=False) as response:
-            if response.status == 404 and endpoint == "positions/" + CONTRACT:
-                if (await response.json()).get("label") == "POSITION_NOT_FOUND":
-                    return {"contract": CONTRACT, "size": 0}
             if response.status not in (200, 201, 202, 204):
-                raise RuntimeError(f"Gate HTTP {response.status}")
+                try:
+                    error = await response.json()
+                except (ValueError, aiohttp.ClientError):
+                    error = None
+                label = error.get("label") if isinstance(error, dict) else None
+                if (response.status == 404 and endpoint == "positions/" + CONTRACT
+                        and label == "POSITION_NOT_FOUND"):
+                    return {"contract": CONTRACT, "size": 0}
+                raise GateError(response.status, endpoint, label)
             return await response.json() if response.status != 204 else {}
 
     async def pages(self, endpoint, **params):

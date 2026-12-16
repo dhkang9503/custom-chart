@@ -12,9 +12,9 @@ from unittest.mock import patch
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 
-from gate import CONTRACT, Gate, PREFIX, CHANNELS
+from gate import CONTRACT, Gate, GateError, PREFIX, CHANNELS
 from ledger import Ledger
-from server import EVENTS, RESOURCES, Service, application, signature
+from server import EVENTS, RESOURCES, Service, application, failure_code, report_failure, signature
 
 
 NOW = int(time.time())
@@ -54,6 +54,33 @@ class OfflineGate(Gate):
 
 
 class BridgeTests(unittest.IsolatedAsyncioTestCase):
+    def test_startup_reporting_excludes_payloads_and_credentials(self):
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as root, patch("server.__file__", root + "/server.py"):
+            marker = Path(root, ".readiness")
+            report_failure(ValueError("private value"))
+            self.assertFalse(marker.exists())
+            marker.touch()
+            report_failure(GateError(403, "accounts/private", "IP_FORBIDDEN"))
+            self.assertEqual(marker.read_text(), "gate accounts 403 IP_FORBIDDEN\n")
+            report_failure(GateError(400, "private/123", "arbitrary private value"))
+            self.assertEqual(marker.read_text(), "gate other 400 other\n")
+            self.assertEqual(failure_code(KeyError("PROXY_SECRET")), "missing PROXY_SECRET")
+            self.assertEqual(failure_code(KeyError("private")), "KeyError")
+            self.assertEqual(failure_code(ValueError("private")), "ValueError")
+
+    async def test_gate_http_error_keeps_only_known_codes(self):
+        async def reject(req):
+            return web.json_response({"label": "INVALID_KEY", "message": "private"}, status=401)
+        app = web.Application()
+        app.router.add_get(PREFIX + "accounts", reject)
+        async with TestServer(app) as server, ClientSession() as session:
+            with patch("gate.REST", str(server.make_url("")).rstrip("/")):
+                with self.assertRaises(GateError) as ctx:
+                    await Gate(session, "demo", "mock").get("accounts")
+            self.assertEqual(failure_code(ctx.exception), "gate accounts 401 INVALID_KEY")
+            self.assertNotIn("private", str(ctx.exception))
+
     async def asyncSetUp(self):
         self.gate = OfflineGate(None, "demo", "mock")
         self.data = await self.gate.read(0, NOW)
