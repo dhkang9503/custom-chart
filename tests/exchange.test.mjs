@@ -514,3 +514,33 @@ test('only confirmed cancellation ends a live scenario, even after an ambiguous 
   assert.equal(data.get('room').plans[0].stage, '폐기')
   assert.equal(data.get('room').execution, undefined)
 })
+
+test('reset unlocks the next preview before the room alarm only after ticket confirmation', async () => {
+  const { env, storage, data, t } = await liveRoom()
+  const ticket = id()
+  const next = id()
+  const preview = () => tradeCommand(storage, env, member, 'preview', { plan: t, settings: {} })
+  let finished = false
+  env.CHART_API.fetch = async (url) => {
+    const { pathname } = new URL(url)
+    if (pathname === '/v1/snapshot')
+      return Response.json({ ...payload(), trading: { active: null, journal: [{ ticket }] } })
+    if (pathname === '/v1/lifecycle')
+      return Response.json({
+        state: finished ? 'done' : 'active', planId: t.id, stage: '대기', tp: t.tp, sl: t.sl,
+      })
+    if (pathname === '/v1/execute') return Response.json({ accepted: true })
+    return Response.json({
+      ticket: finished ? next : ticket, expires: Date.now() + 40000, quote: { orders: [{}] },
+    })
+  }
+  await preview()
+  await tradeCommand(storage, env, member, 'execute', { ticket, plan: t })
+  await readExchange(storage, env, member, 'snapshot')
+  assert.equal(data.get('room').execution.ticket, ticket)
+  finished = true
+  await readExchange(storage, env, member, 'snapshot')
+  assert.equal(data.get('room').execution, undefined)
+  assert.equal(data.get('room').records[0].executing, undefined)
+  assert.equal((await (await preview()).json()).ticket, next)
+})

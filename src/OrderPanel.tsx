@@ -36,6 +36,11 @@ const reasons: Record<string, string> = {
   limitPending: '전량 지정가가 발동했지만 포지션이 남아 있어요. Gate에서 체결 상태를 확인하세요.',
   settling: 'Gate 종료 내역을 대조하고 있어요.',
   uncertain: '처리 결과 확인 중 · 재주문하지 말고 Gate 주문과 체결을 확인하세요.',
+  resetChecking: 'Gate에서 미체결 주문의 취소 결과를 확인하고 있어요.',
+  resetWaiting: '취소 내역이 없어 주문 실행 후 최소 2분간 확인합니다. 확인이 끝나면 자동으로 대기로 돌아갑니다.',
+  resetNeeded: '주문 접수 기록이 없어요. 주문 재설정을 누르면 Gate 내역을 다시 확인합니다.',
+  resetLookup: 'Gate 주문 내역 조회가 지연되고 있어요. 자동으로 다시 확인합니다.',
+  resetConflict: '주문·체결 기록이 일치하지 않아 재설정을 보류했어요. Gate에서 주문과 체결을 확인하세요.',
   unavailable: '서버에 연결할 수 없어요. 잠시 후 다시 확인해 주세요.',
   partial: '일부 주문이 거절되어 남은 진입 주문을 취소하고 있어요.',
   cancelFirst: '남은 진입 주문을 먼저 취소해 주세요.',
@@ -352,7 +357,8 @@ function Manage({
             진입 주문 일괄 취소
           </button>
         )}
-        {!held && (!!open || run.warning === 'uncertain') && (
+        {!held && run.stopping !== 'reset' &&
+          (!!open || run.warning === 'uncertain' || run.warning === 'resetNeeded') && (
           <button
             className="ex-wide"
             onClick={() =>

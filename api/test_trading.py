@@ -44,6 +44,7 @@ class SimulatedGate(Gate):
         self.book = BOOK.copy()
         self.entries, self.triggers, self.completed, self.fills, self.closes = [], [], [], [], []
         self.trigger_history = {}
+        self.details = {}
         self.writes = []
         self.seq = 1000
         self.reject = self.timeout = self.no_stop = False
@@ -53,6 +54,11 @@ class SimulatedGate(Gate):
         return self.seq
 
     async def get(self, endpoint, **params):
+        if endpoint.startswith("orders/"):
+            key = int(endpoint.split("/")[-1])
+            if key not in self.details:
+                raise GateError(404, endpoint, "ORDER_NOT_FOUND")
+            return deepcopy(self.details[key])
         if endpoint.startswith("price_orders/"):
             key = int(endpoint.split("/")[-1])
             return deepcopy(next((o for o in self.triggers if o["id"] == key),
@@ -85,7 +91,9 @@ class SimulatedGate(Gate):
             order = next(x for x in items if str(x["id"]) == endpoint.split("/")[-1])
             items.remove(order)
             if items is self.entries:
-                self.completed.append(dict(order, finish_as="cancelled", finish_time=time.time(), status="finished"))
+                order = dict(order, finish_as="cancelled", finish_time=time.time(), status="finished")
+                self.completed.append(order)
+                self.details[order["id"]] = order
             return order
         if endpoint == "price_orders":
             if self.no_stop:
@@ -328,6 +336,124 @@ class TradingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.tr.active)
         self.assertEqual(self.tr.lifecycle(args["ticket"])["cause"], "주문 취소")
         self.assertFalse(any(write[1] == "price_orders" for write in self.gate.writes))
+
+    async def test_reset_remembers_delete_even_without_history_after_restart(self):
+        args = await self.start()
+        await self.manage("reset")
+        self.gate.completed.clear()
+        self.gate.details.clear()
+        writes = len(self.gate.writes)
+        self.init_service()
+        await self.svc.refresh()
+        self.assertIsNone(self.tr.active)
+        self.assertEqual(self.tr.lifecycle(args["ticket"])["cause"], "재설정")
+        # The pre-command refresh may have already completed this very reset.
+        await self.tr.manage(dict(ticket=args["ticket"], action="reset", revision=1))
+        await self.preview()
+        self.assertEqual(len(self.gate.writes), writes)
+
+    async def test_existing_reset_recovers_from_individual_order_details(self):
+        args = await self.start()
+        await self.manage("reset")
+        for item in self.tr.active["orders"].values():
+            item.pop("cancelledEmpty")
+        self.tr.active["warning"] = "uncertain"
+        self.tr.save(self.tr.active)
+        self.gate.completed.clear()
+        self.init_service()
+        await self.svc.refresh()
+        self.assertEqual(self.tr.active["warning"], "resetChecking")
+        await self.svc.refresh()
+        self.assertIsNone(self.tr.active)
+        self.assertEqual(self.tr.lifecycle(args["ticket"])["cause"], "재설정")
+
+    async def test_expired_history_reset_waits_then_finishes_without_second_click(self):
+        args = await self.start()
+        self.gate.entries.clear()
+        await self.svc.refresh()
+        await self.manage("reset")
+        await self.svc.refresh()
+        self.assertEqual(self.tr.active["warning"], "resetWaiting")
+        self.assertEqual(self.tr.active["stopping"], "reset")
+        self.init_service()
+        with patch("time.time", return_value=time.time() + 125):
+            await self.svc.refresh()
+        self.assertIsNone(self.tr.active)
+        self.assertEqual(self.tr.lifecycle(args["ticket"])["cause"], "재설정")
+        self.assertEqual([w[1] for w in self.gate.writes], ["batch_orders"])
+
+    async def test_reset_wait_does_not_release_lost_ack_without_confirmation(self):
+        await self.start()
+        self.gate.entries.clear()
+        for item in self.tr.active["orders"].values():
+            del item["id"]
+        self.tr.active["stopping"] = "failed"
+        with patch("time.time", return_value=time.time() + 150):
+            await self.svc.refresh()
+            self.assertEqual(self.tr.active["warning"], "resetNeeded")
+            await self.manage("reset")
+            await self.svc.refresh()
+            self.assertEqual(self.tr.active["warning"], "resetWaiting")
+        with patch("time.time", return_value=time.time() + 153):
+            await self.svc.refresh()
+            self.assertIsNone(self.tr.active)
+
+    async def test_reset_full_window_detects_fill_missing_from_recent_poll(self):
+        await self.start(count=1)
+        self.gate.entries.clear()
+        await self.svc.refresh()
+        await self.manage("reset")
+        get = self.gate.get
+        async def delayed(endpoint, **params):
+            if endpoint == "my_trades_timerange" and params["to"] - params["from"] > 240:
+                return [{"trade_id": "123"}]
+            return await get(endpoint, **params)
+        self.gate.get = delayed
+        self.tr.active["started"] -= 300000
+        with patch("time.time", return_value=time.time() + 5):
+            await self.svc.refresh()
+        self.assertEqual(self.tr.active["warning"], "resetConflict")
+        with self.assertRaises(Refused):
+            await self.preview()
+
+    async def test_reset_racing_partial_fill_protects_position(self):
+        await self.start()
+        send = self.gate.request
+        async def intercept(method, endpoint, body=None, **params):
+            if method == "DELETE" and not self.gate.fills:
+                self.gate.fill_entry(1)
+            return await send(method, endpoint, body, **params)
+        self.gate.request = intercept
+        await self.manage("reset")
+        self.assertFalse(next(iter(self.tr.active["orders"].values())).get("cancelledEmpty"))
+        await self.svc.refresh()
+        await self.svc.refresh()
+        self.assertTrue(self.tr.active["protected"])
+        self.assertEqual(self.tr.active["held"], 0.0001)
+        self.assertEqual(len(self.gate.triggers), 2)
+        with self.assertRaises(Refused):
+            await self.manage("reset")
+
+    async def test_reset_does_not_ignore_failed_lookup_or_other_order(self):
+        await self.start(count=1)
+        original = self.gate.entries.pop()
+        await self.svc.read_snapshot()
+        await self.manage("reset")
+        get = self.gate.get
+        async def fail(endpoint, **params):
+            if endpoint.startswith("orders/"):
+                raise GateError(503, endpoint, "UNAVAILABLE")
+            return await get(endpoint, **params)
+        self.gate.get = fail
+        with patch("time.time", return_value=time.time() + 150):
+            await self.svc.refresh()
+            self.assertEqual(self.tr.active["warning"], "resetLookup")
+        self.gate.get = get
+        self.gate.entries.append(dict(original, text="foreign", id=765))
+        with patch("time.time", return_value=time.time() + 165):
+            await self.svc.refresh()
+            self.assertEqual(self.tr.active["warning"], "resetConflict")
+        self.assertEqual([order["id"] for order in self.gate.entries], [765])
 
     async def test_first_position_arrives_before_fill_history(self):
         await self.start()
