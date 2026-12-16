@@ -212,6 +212,7 @@ export type Run = {
   protected: boolean
   protection?: Record<'TP' | 'SL', GuardStatus>
   guardErrors?: Partial<Record<'TP' | 'SL', string>>
+  retryGuards?: ('TP' | 'SL')[]
   warning?: string
   stopping?: string
   failed: number[]

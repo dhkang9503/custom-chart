@@ -128,6 +128,7 @@ class Trading:
                 "revision", "open", "held", "quote", "pendingClose", "protection",
             )}
             active["guardErrors"] = self.guard_errors(s)
+            active["retryGuards"] = self.recoverable(s, self.service.ledger.snapshot)
         return {"active": active, "journal": journal}
 
     async def calculate(self, plan, settings):
@@ -370,29 +371,49 @@ class Trading:
         return None
 
     @staticmethod
-    def guard_body(plan, kind):
+    def guard_body(plan, kind, planned=False):
         # Gate resolves size=0 + close at trigger time, including later fills.
         # A nonzero GTC limit stays on the book if the market gaps through it.
         long = plan["side"] == "LONG"
         price = fmt(positive(plan[kind.lower()]))
-        return {"initial": {"contract": CONTRACT, "size": 0, "price": price, "tif": "gtc",
-                            "close": True, "reduce_only": True},
+        return {"initial": {"contract": CONTRACT, "size": 0, "amount": "0", "price": price,
+                            "tif": "gtc", "text": "api", "close": True, "reduce_only": True},
                 "trigger": {"price": price, "price_type": 0, "strategy_type": 0,
                             "rule": 1 if long == (kind == "TP") else 2, "expiration": 604800},
-                "order_type": "close-" + ("long" if long else "short") + "-position"}
+                "order_type": ("plan-" if planned else "") + "close-" + plan["side"].lower() + "-position"}
 
     @staticmethod
     def matches_guard(order, plan, kind):
         target = dec(plan[kind.lower()])
+        close = "close-" + plan["side"].lower() + "-position"
         return (order["kind"] == kind and order["closeAll"] and order["reduceOnly"]
                 and order["side"] == ("SELL" if plan["side"] == "LONG" else "BUY")
-                and order["orderType"] == "close-" + plan["side"].lower() + "-position"
+                and order["orderType"] in (close, "plan-" + close)
                 and order["triggerBasis"] == 0 and order["timeInForce"] == "gtc"
                 and dec(order["price"]) == target and dec(order["triggerPrice"]) == target)
 
-    async def ensure_guard(self, s, kind, guards, pos):
+    def recoverable(self, s, snap):
+        # Manual orders never confer ownership. A conflicting order, resting
+        # child, ambiguous response or a changed position blocks this command.
+        rejected = s.get("rejectedGuards", {})
+        pos = snap.get("position") if snap else None
+        if (not rejected or not pos or s.get("pendingGuards") or s.get("pendingClose")
+                or s.get("mixed") or s.get("submitting") or s.get("open")
+                or pos["side"] != s["plan"]["side"] or pos["quantity"] != s["held"]
+                or dec(s["held"]) > dec(s.get("filled", 0))):
+            return []
+        kept = s["guards"]
+        if (set(kept) != {o["id"] for o in snap["orders"]}
+                or set(kept.values()) != {"TP", "SL"} - set(rejected)
+                or len(kept) + len(rejected) != 2):
+            return []
+        if not all(self.matches_guard(o, s["plan"], kept[o["id"]]) for o in snap["orders"]):
+            return []
+        return [kind for kind in ("SL", "TP") if kind in rejected]
+
+    async def ensure_guard(self, s, kind, guards, pos, retry=False):
         # Never infer ownership from price or blindly repeat a lost POST after restart.
-        if kind in s.get("rejectedGuards", {}):
+        if not retry and kind in s.get("rejectedGuards", {}):
             return "error"
         if kind in s.get("pendingGuards", {}):
             return "unknown"
@@ -418,8 +439,15 @@ class Trading:
             if current:
                 return "confirmed" if self.matches_guard(current, s["plan"], kind) else "error"
 
-        body = self.guard_body(s["plan"], kind)
+        if retry:
+            require(not keys and kind in s.get("rejectedGuards", {}), "protection")
+            s.setdefault("plannedGuards", {})[kind] = True
+        body = self.guard_body(s["plan"], kind, s.get("plannedGuards", {}).get(kind, False))
         s.setdefault("pendingGuards", {})[kind] = clock()
+        # Persist the in-flight marker in the same write that clears a rejection.
+        if retry:
+            del s["rejectedGuards"][kind]
+            s.get("guardFailure", {}).pop(kind, None)
         self.save(s)
         try:
             result = await self.gate.request("POST", "price_orders", body)
@@ -438,12 +466,12 @@ class Trading:
         self.service.wake.set()
         return "checking"
 
-    async def protect(self, s, guards, pos):
+    async def protect(self, s, guards, pos, retry=()):
         # Submit both legs on the first owned fill. A slow/failing leg must not
         # delay the other. Confirm the two IDs against the exchange on every read.
         async def check(kind):
             try:
-                return await self.ensure_guard(s, kind, guards, pos)
+                return await self.ensure_guard(s, kind, guards, pos, kind in retry)
             except Exception:
                 return "unknown" if kind in s.get("pendingGuards", {}) else "error"
 
@@ -590,7 +618,7 @@ class Trading:
         snap = self.service.ledger.snapshot
         opened, guards, pending, filled = self.identify(s, snap)
         pos = snap["position"]
-        require(action in ("cancel", "reset", "close", "protect"))
+        require(action in ("cancel", "reset", "close", "protect", "retryGuards"))
         require(not s.get("submitting"), "stale")
         # A revision is consumed before I/O, including on a timeout.
         s["revision"] += 1
@@ -620,6 +648,17 @@ class Trading:
                 and not pending and not s.get("pendingClose"), "mixed")
         require(not opened, "cancelFirst")
         q = s["quote"]
+        if action == "retryGuards":
+            retry = self.recoverable(s, snap)
+            require(retry and args.get("id") == "+".join(retry), "guardConflict")
+            require(args.get("tp") == s["plan"]["tp"] and args.get("sl") == s["plan"]["sl"], "stale")
+            book = (await self.gate.get("tickers", contract=CONTRACT))[0]
+            entry_book(s["plan"], book)
+            s.pop("warning", None)
+            s["protected"] = await self.protect(s, guards, pos, retry)
+            self.save(s)
+            self.service.wake.set()
+            return {"accepted": True, "warning": s.get("warning")}
         if action == "close":
             pct = args["percent"]
             require(type(pct) is int and 1 <= pct <= 100)
