@@ -1,3 +1,4 @@
+import type { ExchangeSnapshot } from './exchange.ts'
 import { metrics, reviewDue, type Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import {
@@ -271,7 +272,7 @@ function compress(bars: Candle[], co: Coords) {
 }
 
 // Scenario guides are separate from hit-tested drawings and their undo stack.
-function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[]) {
+function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exchange?: ExchangeSnapshot) {
   const { w, h } = co
   const tags: { label: string; y: number; tint: string }[] = []
   const purple = '#c0a1ff',
@@ -338,6 +339,19 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[]) {
       }
     }
   }
+  if (exchange) {
+    const pos = exchange.position
+    if (pos) guide(pos.entryPrice, pos.side === 'LONG' ? 'Gate 롱' : 'Gate 숏', '#76d7ff', [8, 3])
+    const cells = new Set<string>()
+    for (const f of exchange.fills) {
+      const at = co.xy({ t: f.at, p: f.price })
+      if (at.x < 0 || at.x > w || at.y < 0 || at.y > h) continue
+      const key = [Math.round(at.x / 8), Math.round(at.y / 8), f.side].join('/')
+      if (cells.has(key)) continue
+      cells.add(key)
+      dot(ctx, at, f.side === 'BUY' ? up : down, 3)
+    }
+  }
   if (preview) path(preview)
   // Keep the underlying price exact even when tags need to move apart.
   const visible = tags.slice(-Math.max(1, Math.floor(h / 21))).sort((a, b) => a.y - b.y)
@@ -357,6 +371,7 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[]) {
 
 export type PaintOptions = {
   plans?: Plan[]
+  exchange?: ExchangeSnapshot
   preview?: Point[]
   step: number
   bars: Candle[]
@@ -498,7 +513,8 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
     }
   }
   for (const d of drawings) paintDrawing(ctx, d, co, d.id === selected, step)
-  if (options.plans || options.preview) paintPlans(ctx, co, options.plans ?? [], options.preview)
+  if (options.plans || options.preview || options.exchange)
+    paintPlans(ctx, co, options.plans ?? [], options.preview, options.exchange)
   for (const [i, anchor] of anchors.entries()) {
     const pos = co.xy(anchor)
     line(ctx, { x: pos.x, y: 0 }, { x: pos.x, y: h }, accent + drawingAlpha.normal, 1, [3, 5])

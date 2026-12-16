@@ -1,3 +1,4 @@
+import { exchange, notify, readExchange } from './exchange.js'
 import { ROOM_CAPACITY } from '../src/roomLimits.ts'
 import { onRequest } from '../functions/api/workspace.js'
 import { validDrawings } from './validation.js'
@@ -29,6 +30,7 @@ async function digest(value) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
+    if (url.pathname.startsWith('/api/exchange/')) return exchange(request, env)
     if (url.pathname === '/api/workspace') return onRequest({ request, env })
     if (url.pathname !== '/api/drawing-room') return env.ASSETS.fetch(request)
     if (
@@ -59,7 +61,8 @@ export default {
 // One private room with independent browser keys and a single-use invite.
 // Transactions serialize simultaneous joins and compare-and-swap drawing updates.
 export class DrawingRoom {
-  constructor(ctx) {
+  constructor(ctx, env) {
+    this.env = env
     this.storage = ctx.storage
   }
   async alarm() {
@@ -95,6 +98,12 @@ export class DrawingRoom {
   }
 
   async fetch(request) {
+    const path = new URL(request.url).pathname
+    if (path === '/notify') return notify(this.storage, await request.json())
+    if (path === '/exchange') {
+      const { key, resource } = await request.json()
+      return readExchange(this.storage, this.env, await digest(key), resource)
+    }
     const { action, key, ticket, revision, drawings, plans, checkMarket, monitor, backfill, expectedCount } =
       await request.json()
     const member = await digest(key)

@@ -1,4 +1,5 @@
 import { activeTrade, isLive, type Observation } from './watch.ts'
+import { ExchangePanel, type ExchangeView } from './ExchangePanel.tsx'
 import { probeMonitor } from './room.ts'
 import { useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -52,6 +53,7 @@ export type PickTask = {
   done: (points: Point[]) => void
 }
 type Props = {
+  exchange: ExchangeView
   docked: boolean
   hiddenDock: boolean
   ratio?: number
@@ -537,6 +539,8 @@ export default function ScenarioPanel(ctx: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [editor, edit] = useState<Editor>()
   const [archive, showArchive] = useState(false)
+  const [gateTab, showGate] = useState(false)
+  const gate = gateTab && ctx.exchange.status !== 'off'
   const [error, report] = useState('')
   useLayoutEffect(() => {
     const el = dialog.current!
@@ -888,8 +892,9 @@ export default function ScenarioPanel(ctx: Props) {
           <>
             <div className="sc-tabs">
               <button
-                aria-pressed={!archive}
+                aria-pressed={!gate && !archive}
                 onClick={() => {
+                  showGate(false)
                   showArchive(false)
                   report('')
                 }}
@@ -897,22 +902,32 @@ export default function ScenarioPanel(ctx: Props) {
                 진행 중 <b>{count}</b>
               </button>
               <button
-                aria-pressed={archive}
+                aria-pressed={!gate && archive}
                 onClick={() => {
+                  showGate(false)
                   showArchive(true)
                   report('')
                 }}
               >
                 종료 기록 <b>{plans.length - count}</b>
               </button>
-              {!archive && !!count && (
+              {ctx.exchange.status !== 'off' && (
+                <button className="ex-tab" aria-pressed={gate} onClick={() => {showGate(true); report('')}}>
+                  Gate{ctx.exchange.status === 'error' ? ' !' : ''}
+                </button>
+              )}
+              {!gate && !archive && !!count && (
                 <button onClick={() => visible(allHidden ? [] : hidden, !allHidden)}>
                   {visibility(allHidden)}
                   {allHidden ? '모두 표시' : '모두 숨기기'}
                 </button>
               )}
             </div>
-            <div className="sc-scroll" key={String(archive)}>
+            {gate ? (
+              <div className="sc-scroll" key="gate">
+                <ExchangePanel view={ctx.exchange} trade={live} />
+              </div>
+            ) : <div className="sc-scroll" key={String(archive)}>
               {archive && !!done.length && (
                 <div className="sc-summary">
                   <b>
@@ -1018,8 +1033,8 @@ export default function ScenarioPanel(ctx: Props) {
                   )}
                 </div>
               )}
-            </div>
-            <div className="sc-bottom">
+            </div>}
+            {!gate && <div className="sc-bottom">
               {error && (
                 <p className="sc-error" role="alert">
                   {error}
@@ -1042,7 +1057,7 @@ export default function ScenarioPanel(ctx: Props) {
                   </button>
                 )}
               </div>
-            </div>
+            </div>}
           </>
         )}
       </div>

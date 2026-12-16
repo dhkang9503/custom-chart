@@ -1,0 +1,223 @@
+"""Read-only Gate v4 adapter. All output quantities are BTC, times are UTC ms."""
+import asyncio
+import hashlib
+import hmac
+import math
+import time
+from decimal import Decimal
+from urllib.parse import urlencode
+
+import aiohttp
+
+CONTRACT = "BTC_USDT"
+PREFIX = "/api/v4/futures/usdt/"
+REST = "https://api.gateio.ws"
+WS = "wss://fx-ws.gateio.ws/v4/ws/usdt"
+CHANNELS = ("futures.orders", "futures.usertrades", "futures.positions")
+
+
+def sign(secret, message):
+    return hmac.new(secret.encode(), message.encode(), hashlib.sha512).hexdigest()
+
+
+def number(v):
+    value = float(v)
+    if not math.isfinite(value):
+        raise ValueError("Non-finite value")
+    return value
+
+
+def optional(v):
+    return None if v in (None, "") else number(v)
+
+
+def ms(t):
+    return int(Decimal(str(t)) * 1000)
+
+
+def oid(value):
+    if not str(value).isdigit():
+        raise ValueError("Missing identifier")
+    return str(value)
+
+
+class Gate:
+    def __init__(self, session, key, secret):
+        self.session = session
+        self.key = key
+        self.secret = secret
+        self.uid = None
+        self.multiplier = None
+        self.streaming = False
+
+    async def get(self, endpoint, **params):
+        path, query = PREFIX + endpoint, urlencode(params)
+        stamp = str(int(time.time()))
+        message = "\n".join(("GET", path, query, hashlib.sha512(b"").hexdigest(), stamp))
+        headers = {"KEY": self.key, "Timestamp": stamp, "SIGN": sign(self.secret, message),
+                   "X-Gate-Size-Decimal": "1"}
+        url = REST + path + ("?" + query if query else "")
+        async with self.session.get(url, headers=headers, allow_redirects=False) as response:
+            if response.status == 404 and endpoint == "positions/" + CONTRACT:
+                if (await response.json()).get("label") == "POSITION_NOT_FOUND":
+                    return {"contract": CONTRACT, "size": 0}
+            if response.status != 200:
+                raise RuntimeError(f"Gate HTTP {response.status}")
+            return await response.json()
+
+    async def pages(self, endpoint, **params):
+        items = []
+        for offset in range(0, 10000, 100):
+            page = await self.get(endpoint, contract=CONTRACT, limit=100, offset=offset, **params)
+            if not isinstance(page, list):
+                raise ValueError("Expected a list")
+            items.extend(page)
+            if len(page) < 100:
+                return items
+        # Never commit a truncated view as a complete set of open orders.
+        raise ValueError("Page limit exceeded")
+
+    async def watch(self, wake):
+        """Private streams wake reconciliation. REST remains authoritative on reconnect."""
+        delay = 2
+        while True:
+            if not self.uid:
+                await asyncio.sleep(2)
+                continue
+            try:
+                async with self.session.ws_connect(WS, heartbeat=20, timeout=aiohttp.ClientWSTimeout(ws_receive=65)) as ws:
+                    confirmed = set()
+                    for channel in CHANNELS:
+                        stamp = int(time.time())
+                        auth = sign(self.secret, f"channel={channel}&event=subscribe&time={stamp}")
+                        await ws.send_json({
+                            "time": stamp, "channel": channel, "event": "subscribe",
+                            "payload": [self.uid, CONTRACT],
+                            "auth": {"method": "api_key", "KEY": self.key, "SIGN": auth},
+                        })
+                    async for msg in ws:
+                        if msg.type != aiohttp.WSMsgType.TEXT:
+                            break
+                        data = msg.json()
+                        if data.get("error"):
+                            break
+                        if data.get("channel") not in CHANNELS:
+                            continue
+                        if data["event"] == "subscribe" and data["result"]["status"] == "success":
+                            confirmed.add(data["channel"])
+                            if len(confirmed) == len(CHANNELS):
+                                self.streaming = True
+                                delay = 2
+                                wake.set()
+                        elif data["event"] == "update":
+                            wake.set()
+            except (aiohttp.ClientError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass
+            finally:
+                self.streaming = False
+            await asyncio.sleep(delay)
+            delay = min(60, delay * 2)
+
+    def btc(self, size):
+        return number(abs(Decimal(str(size))) * self.multiplier)
+
+    def position(self, p):
+        if p["contract"] != CONTRACT or p.get("mode", "single") != "single":
+            raise ValueError("Expected a one-way BTC position")
+        size = number(p["size"])
+        if not size:
+            return None
+        leverage = number(p["leverage"])
+        return {
+            "side": "LONG" if size > 0 else "SHORT",
+            "quantity": self.btc(size), "entryPrice": number(p["entry_price"]),
+            "leverage": leverage or optional(p.get("cross_leverage_limit")),
+            "marginMode": "ISOLATED" if leverage else "CROSS",
+            "unrealizedPnl": number(p["unrealised_pnl"]),
+        }
+
+    def order(self, raw, position):
+        item = raw.get("initial", raw)
+        if item["contract"] != CONTRACT:
+            raise ValueError("Unexpected order contract")
+        trigger = raw.get("trigger")
+        size = number(item["size"])
+        auto = item.get("auto_size") or ""
+        kind = raw.get("order_type") or ""
+        closing = item.get("close") or item.get("is_close") or auto or "close-" in kind
+        reduce = bool(closing or item.get("reduce_only") or item.get("is_reduce_only"))
+        side = "BUY" if size > 0 else "SELL" if size < 0 else None
+        if not side and closing:
+            if auto or "close-" in kind:
+                side = "SELL" if "long" in auto + kind else "BUY" if "short" in auto + kind else None
+            elif position:
+                side = "SELL" if position["side"] == "LONG" else "BUY"
+        quantity = self.btc(size)
+        remaining = quantity if trigger else self.btc(item["left"])
+        if remaining > quantity:
+            raise ValueError("Unexpected remaining size")
+        rule = int(trigger["rule"]) if trigger else None
+        purpose = "TRIGGER" if trigger else "REDUCE" if reduce else "LIMIT"
+        if trigger and reduce and side and rule in (1, 2) and int(trigger.get("strategy_type", 0)) == 0:
+            purpose = "TP" if (rule == 1) == (side == "SELL") else "SL"
+        return {
+            "id": ("trigger:" if trigger else "") + oid(raw["id"]),
+            "side": side, "kind": purpose, "reduceOnly": reduce,
+            "closeAll": bool(closing and size == 0),
+            "price": number(item["price"]), "triggerPrice": number(trigger["price"]) if trigger else None,
+            "triggerRule": rule, "quantity": quantity, "remainingQuantity": remaining,
+            "filledQuantity": round(quantity - remaining, 12), "at": ms(raw["create_time"]),
+        }
+
+    def fill(self, t):
+        size = number(t["size"])
+        return {
+            "id": oid(t["id"]), "orderId": oid(t["order_id"]), "at": ms(t["create_time"]),
+            "side": "BUY" if size > 0 else "SELL", "price": number(t["price"]),
+            "quantity": self.btc(size), "closedQuantity": self.btc(t["close_size"]) if t.get("close_size") is not None else None,
+            "fee": optional(t.get("fee")), "role": t.get("role"),
+        }
+
+    def closed(self, c):
+        side = c["side"].upper()
+        long, short = optional(c.get("long_price")), optional(c.get("short_price"))
+        return {
+            "id": f'{c["time"]}:{side}:{c.get("first_open_time", 0)}',
+            "at": ms(c["time"]), "side": side, "pnl": number(c["pnl"]),
+            "fee": optional(c.get("pnl_fee")), "funding": optional(c.get("pnl_fund")),
+            "entryPrice": long if side == "LONG" else short,
+            "exitPrice": short if side == "LONG" else long,
+            "quantity": self.btc(c["accum_size"]) if c.get("accum_size") is not None else None,
+        }
+
+    async def read(self, since, now):
+        if not self.multiplier:
+            contract = await self.get("contracts/" + CONTRACT)
+            mult = Decimal(contract["quanto_multiplier"])
+            if not mult.is_finite() or mult <= 0 or contract["name"] != CONTRACT:
+                raise ValueError("Invalid contract")
+            self.multiplier = mult
+        # Bound recovery to a rolling week. Re-read overlaps to catch late fills.
+        window = {"from": max(now - 604799, since - 120), "to": now}
+        acct, raw, orders, triggers, fills, closes, finished = await asyncio.gather(
+            self.get("accounts"), self.get("positions/" + CONTRACT),
+            self.pages("orders", status="open"), self.pages("price_orders", status="open"),
+            self.pages("my_trades_timerange", **window),
+            self.pages("position_close", **window), self.pages("orders_timerange", **window),
+        )
+        if raw.get("user"):
+            self.uid = oid(raw["user"])
+        pos = self.position(raw)
+        balance, pnl = number(acct["total"]), number(acct["unrealised_pnl"])
+        account = {
+            "balance": balance, "equity": round(balance + pnl, 8),
+            "available": number(acct["available"]), "positionMargin": number(acct["position_margin"]),
+            "orderMargin": number(acct["order_margin"]),
+        }
+        completed = [{"id": oid(o["id"]), "at": ms(o["finish_time"]),
+                      "created": ms(o["create_time"]), "result": o["finish_as"]}
+                     for o in finished if o.get("finish_as") in ("cancelled", "filled")]
+        return ({"account": account, "position": pos,
+                 "orders": [self.order(o, pos) for o in orders + triggers if o.get("status") == "open"],
+                 "syncedAt": now * 1000},
+                [self.fill(t) for t in fills], [self.closed(c) for c in closes], completed)

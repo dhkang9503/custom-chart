@@ -1,0 +1,15 @@
+[Unit]
+Description=Custom chart read-only Gate synchronizer
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/.local/share/chart-api/current
+EnvironmentFile=%h/.config/chart-api.env
+ExecStart=%h/.local/share/chart-api/current/.venv/bin/python -B server.py
+UMask=0077
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

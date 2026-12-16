@@ -1,0 +1,90 @@
+.ex-panel {
+  display: grid;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ex-panel small {
+  display: block;
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 1.6;
+  margin-top: 4px;
+}
+.ex-panel svg {
+  width: 15px;
+  height: 15px;
+}
+.ex-header,
+.ex-row,
+.ex-pair {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+}
+.ex-card {
+  background: #151f2d;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 10px 12px;
+}
+.ex-pair span {
+  color: var(--dim);
+  font-size: 11px;
+}
+.ex-pair b {
+  display: block;
+  font-size: 17px;
+  color: #eef3fc;
+}
+.ex-card > strong {
+  color: var(--violet);
+}
+.ex-row {
+  font-size: 12px;
+  margin: 5px 0;
+}
+.ex-row > span:first-child {
+  color: #b2bfd1;
+}
+.ex-card .ex-display {
+  width: 100%;
+  min-height: 34px;
+  margin-top: 8px;
+  font-size: 12px;
+  border: 1px solid #36465c;
+}
+.ex-card .ex-display[aria-pressed='true'] {
+  color: #80d6ff;
+  background: #193247;
+}
+.ex-list {
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+.ex-list summary {
+  cursor: pointer;
+  padding: 10px 0;
+  color: #d1dcee;
+}
+.ex-list[open] summary {
+  color: var(--violet);
+}
+.ex-list > .ex-row,
+.ex-record {
+  padding: 4px 0;
+  border-top: 1px solid #233040;
+}
+.sc-tabs .ex-tab {
+  color: #85d4ff;
+}
+.sc-tabs:has(.ex-tab) {
+  gap: 11px;
+  padding-inline: 10px;
+  flex-wrap: wrap;
+}
+.sc-tabs:has(.ex-tab) button {
+  font-size: 12px;
+}
