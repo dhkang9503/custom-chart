@@ -77,19 +77,40 @@ test('entry before cancellation, both touches within one OHLC, and manual fills 
     assert.equal(r.min, 75)
   }
 })
-test('deadline excludes subsequent ticks, notes retain the immutable original and cursor', async () => {
+test('a review-only plan keeps watching past the reminder and can still reach entry', async () => {
   const t = { ...short, cancel: undefined, deadline: start + 9000 }
-  const [r] = syncRecords([t], [{ ...t, reason: 'new' }], [rec(t)], start + 1000)
-  assert.equal(r.original.reason, '처음')
-  assert.equal(r.cursor, start)
-  assert.ok(nextCheck(t, r, start) > t.deadline)
-  const q = await checkTrade(t, r, start + 13000, async () => [
+  const r = rec(t, start + 1)
+  assert.equal(nextCheck(r, t.deadline), start + M + 3500)
+  const q = await checkTrade(t, r, start + M + 4000, async () => [
     { a: 1, T: start + 1, p: 90 },
-    { a: 2, T: t.deadline, p: 104 },
+    { a: 2, T: t.deadline + 1, p: 104 },
   ])
-  assert.equal(q.ended, t.deadline)
-  assert.equal(q.cause, '기한 만료')
-  assert.equal(q.max, 90)
+  assert.equal(q.ended, undefined)
+  assert.equal(q.touched, t.deadline + 1)
+  assert.equal(q.cursor, start + M)
+  assert.equal(applyResult([t], q)[0].stage, '대기')
+  assert.equal(legacyResult([t], q)[0].stage, '대기')
+})
+
+test('rescheduling review preserves the cursor and cannot skip a price cancellation', async () => {
+  const t = { ...short, deadline: start + M }
+  const r = await checkTrade(t, rec(t), start + M + 4000, async () => [bar(start)])
+  assert.equal(r.ended, undefined)
+  assert.equal(r.cursor, t.deadline)
+  assert.equal(nextCheck(r, start + M + 4000), start + 2 * M + 3500)
+  for (const deadline of [undefined, start + 5 * M]) {
+    const changed = { ...t, deadline, reason: 'new' }
+    const [saved] = syncRecords([t], [changed], [r], start + M + 9000)
+    assert.equal(saved, r)
+    assert.equal(saved.original.deadline, t.deadline)
+    assert.equal(saved.original.reason, '처음')
+    const q = await checkTrade(changed, saved, start + 2 * M + 4000, async (url) =>
+      url.startsWith('klines') ? [bar(start + M, 78)] : ticks(start + M, [88, 79]),
+    )
+    assert.equal(q.ended, start + M + 1)
+    assert.equal(q.cause, '폐기선 도달')
+    assert.equal(applyResult([changed], q)[0].stage, '폐기')
+  }
 })
 test('a gap, invalid rows or HTTP error leave the last cursor intact for replay', async () => {
   for (const rows of [[], [bar(start + M)], [bar(start), bar(start + 2 * M)], [bar(start, 0)]]) {
@@ -176,7 +197,7 @@ test('room alarm persists automatic closure with no clients and ignores stale sa
   t.mock.method(Date, 'now', () => now)
   assert.equal((await (await send('create', { monitor: 1 })).json()).monitor, 1)
   const drawing = { id: 'one', side: 1, points: [{ p: 100, t: start }], tool: 'horizontal' }
-  const payload = { revision: 1, drawings: [drawing], plans: [short] }
+  const payload = { revision: 1, drawings: [drawing], plans: [{ ...short, deadline: start + M }] }
   assert.equal(
     (await send('save', { ...payload, plans: [short, { ...short, id: '2' }] })).status,
     400,
@@ -191,6 +212,16 @@ test('room alarm persists automatic closure with no clients and ignores stale sa
   const diag = await (await send('read', { checkMarket: true })).json()
   assert.deepEqual(diag, { monitor: 1, ok: true, end: start + M })
   assert.equal(data.revision, 2)
+  t.mock.method(globalThis, 'fetch', async () => Response.json([bar(start)]))
+  await server.alarm()
+  assert.equal(data.revision, 2)
+  assert.equal(data.plans[0].stage, '대기')
+  assert.equal(data.records[0].cursor, start + M)
+  assert.equal(alarm, start + 2 * M + 3500)
+  now = alarm
+  t.mock.method(globalThis, 'fetch', async (url) =>
+    Response.json(url.includes('aggTrades') ? ticks(start + M, [89, 79]) : [bar(start + M, 79)]),
+  )
   await server.alarm()
   await server.alarm()
   assert.equal(data.revision, 3)
@@ -228,7 +259,7 @@ test('legacy rooms can still share the closure and reason without losing review 
 })
 
 test('backfill rejects stale/future pages, keeps a touched entry and uses the same cursor on retry', async () => {
-  const t = short,
+  const t = { ...short, deadline: start + M },
     at = start + 2 * M + 4000
   const r = { ...rec(), failure: 'HTTP 403' }
   const packet = await missingPages(t, r, at, async () => [bar(start, 84, 102), bar(start + M, 75)])

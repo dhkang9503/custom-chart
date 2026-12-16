@@ -43,6 +43,7 @@ export type Trade = Common & {
   sl: number
   cancel?: number
   trigger: '이하' | '이상'
+  // Keep the shared field compatible with existing plans. Review reminders never close a trade.
   deadline?: number
   avg?: number
   risk: number
@@ -52,7 +53,7 @@ export type Trade = Common & {
 export type Plan = Macro | Trade
 export const closed = (p: Plan) =>
   p.kind === 'macro' ? p.archived : ['익절', '손절', '폐기'].includes(p.stage)
-export const expired = (p: Trade, now = Date.now()) =>
+export const reviewDue = (p: Trade, now = Date.now()) =>
   p.stage === '대기' && !!p.deadline && now >= p.deadline
 export function metrics(p: Trade) {
   const entry = p.avg ?? (p.low + p.high) / 2
@@ -167,9 +168,9 @@ export function problem(p: Plan): string {
   if (!money(p.risk) || p.risk > 100)
     return '시드 대비 리스크는 0% 초과, 100% 이하로 입력해 주세요.'
   if (p.cancel === undefined && p.deadline === undefined)
-    return '미체결 시 폐기할 가격이나 기한을 하나 이상 입력해 주세요.'
+    return '폐기 가격이나 재검토 기한을 하나 이상 입력해 주세요.'
   if (p.cancel !== undefined && !money(p.cancel)) return '폐기 가격을 확인해 주세요.'
-  if (p.deadline !== undefined && !timestamp(p.deadline)) return '폐기 기한을 확인해 주세요.'
+  if (p.deadline !== undefined && !timestamp(p.deadline)) return '재검토 기한을 확인해 주세요.'
   return ''
 }
 export function validPlans(list: unknown, allowLegacy = false): list is Plan[] {

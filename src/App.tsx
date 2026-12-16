@@ -1,6 +1,6 @@
-import { syncRecords } from './watch.ts'
+import { activeTrade, syncRecords } from './watch.ts'
 import ScenarioPanel, { type PickTask } from './ScenarioPanel.tsx'
-import { closed, planView, type Plan } from './scenario.ts'
+import { closed, planView, reviewDue, type Plan } from './scenario.ts'
 import { FibResearch } from './FibResearch.tsx'
 import type { Band } from './fibHistory.ts'
 import { useState, useEffect, useMemo, useRef } from 'react'
@@ -126,6 +126,22 @@ export default function App() {
   const beforePick = useRef<Side | undefined>(undefined)
   const plans = doc.plans ?? []
   const currentPlans = plans.filter((p) => !closed(p))
+  const trade = activeTrade(plans)
+  const reviewAt = trade?.stage === '대기' ? trade.deadline : undefined
+  const due = trade && reviewDue(trade)
+  // Refresh the canvas and panel at the review time even when the feed is idle.
+  const [, refreshReview] = useState(0)
+  useEffect(() => {
+    if (!reviewAt || due) return
+    let timer: number
+    function schedule(at: number) {
+      const delay = at - Date.now()
+      if (delay <= 0) refreshReview((n) => n + 1)
+      else timer = window.setTimeout(() => schedule(at), Math.min(delay, 86400000))
+    }
+    schedule(reviewAt)
+    return () => clearTimeout(timer)
+  }, [reviewAt, due])
   const featured = plans.find((p) => p.id === spotlight?.id && closed(p) === spotlight.archived)
   const shown = featured
     ? [featured]
@@ -724,9 +740,10 @@ export default function App() {
         </button>
         <div className="spacer" />
         <button
-          className="header-action plan-open"
-          title="시나리오"
+          className={'header-action plan-open' + (due ? ' review-due' : '')}
+          title={due ? '시나리오 · 재검토 필요' : '시나리오'}
           aria-label="시나리오"
+          aria-description={due ? '단기 시나리오 재검토 필요' : undefined}
           disabled={!!picker || placing || !!handlePreview}
           onClick={openPlans}
         >

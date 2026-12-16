@@ -162,7 +162,7 @@ function useDeviceWatch(
               },
         )
       },
-      nextCheck(trade, r, Date.now()) - Date.now(),
+      nextCheck(r, Date.now()) - Date.now(),
     )
     return () => {
       stopped = true
@@ -359,10 +359,7 @@ function useSharedWorkspace() {
       document.hidden
     )
       return
-    const until = Math.min(
-      Math.floor(r.cursor / MINUTE) * MINUTE + MINUTE,
-      t.stage === '대기' && !r.touched && t.deadline ? t.deadline : Infinity,
-    )
+    const until = Math.floor(r.cursor / MINUTE) * MINUTE + MINUTE
     if (at < until + 3000) return
     checking.current = true
     retryAfter.current = at + 30000

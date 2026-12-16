@@ -51,7 +51,7 @@ export function syncRecords(old: Plan[], plans: Plan[], records: Observation[], 
         t.stage === '대기' &&
         (prev.stage !== '대기' ||
           (!r.touched &&
-            (['low', 'high', 'trigger', 'cancel', 'deadline', 'side'] as const).some(
+            (['low', 'high', 'trigger', 'cancel', 'side'] as const).some(
               (k) => prev[k] !== t[k],
             )))
       ) {
@@ -67,12 +67,9 @@ export function syncRecords(old: Plan[], plans: Plan[], records: Observation[], 
       return r
     })
 }
-export function nextCheck(t: Trade, r: Observation, now: number) {
+export function nextCheck(r: Observation, now: number) {
   if (r.failure) return now + (/^HTTP (403|418|429|451)$/.test(r.failure) ? 15 * MINUTE : 30000)
-  const target = Math.min(
-    floor(r.cursor) + MINUTE,
-    pending(t, r) && t.deadline ? t.deadline : Infinity,
-  )
+  const target = floor(r.cursor) + MINUTE
   return Math.max(now + 2200, target + 3500)
 }
 export type Reader = (path: string) => Promise<unknown[]>
@@ -192,9 +189,7 @@ async function replay(t: Trade, r: Observation, end: number, read: Reader) {
 }
 async function advance(t: Trade, r: Observation, now: number, read: Reader) {
   if (closed(t) || r.ended) return
-  const safe = now - 3000
-  const deadline = pending(t, r) ? t.deadline : undefined
-  const end = deadline && deadline <= safe ? deadline : floor(safe)
+  const end = floor(now - 3000)
   if (r.until) await replay(t, r, r.until, read)
   else if (r.cursor < end) {
     if (floor(r.cursor) !== r.cursor || end - r.cursor < MINUTE) {
@@ -236,8 +231,6 @@ async function advance(t: Trade, r: Observation, now: number, read: Reader) {
       }
     }
   }
-  if (!r.ended && pending(t, r) && deadline && deadline <= safe && r.cursor >= deadline)
-    finish(r, deadline, '기한 만료')
 }
 export async function checkTrade(
   t: Trade,
@@ -260,7 +253,7 @@ export async function checkTrade(
   }
 }
 export function applyResult(plans: Plan[], r: Observation): Plan[] {
-  if (!r.ended || !r.cause || r.cause === '수동 종료') return plans
+  if (!r.ended || r.cause !== '폐기선 도달') return plans
   return plans.map((t) =>
     t.kind === 'trade' && t.id === r.id && t.stage === '대기'
       ? { ...t, stage: '폐기', updated: r.ended! }

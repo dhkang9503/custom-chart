@@ -80,7 +80,7 @@ export class DrawingRoom {
         JSON.stringify(current) !== JSON.stringify(trade) ||
         JSON.stringify(record) !== JSON.stringify(prior)
       ) {
-        await tx.setAlarm(nextCheck(current, record, Date.now()))
+        await tx.setAlarm(nextCheck(record, Date.now()))
         return
       }
       room.records = room.records.map((r) => (r.id === result.id ? result : r))
@@ -88,7 +88,7 @@ export class DrawingRoom {
       if (plans !== room.plans) {
         room.plans = plans
         room.revision++
-      } else await tx.setAlarm(nextCheck(current, result, Date.now()))
+      } else await tx.setAlarm(nextCheck(result, Date.now()))
       await tx.put('room', room)
     })
   }
@@ -172,7 +172,7 @@ export class DrawingRoom {
             // Continue on the next connected read until the normal source
             // recovers. Do not turn a denial into frequent requests.
             next.failure = prior.failure
-            if (!(await tx.getAlarm())) await tx.setAlarm(nextCheck(t, next, now))
+            if (!(await tx.getAlarm())) await tx.setAlarm(nextCheck(next, now))
           }
           break
         }
@@ -206,7 +206,7 @@ export class DrawingRoom {
                 JSON.stringify(trade) !== JSON.stringify(prev) ||
                 !(await tx.getAlarm())
               ) {
-                await tx.setAlarm(nextCheck(trade, record, now))
+                await tx.setAlarm(nextCheck(record, now))
               }
             } else if (prev) await tx.deleteAlarm()
             r.plans = plans

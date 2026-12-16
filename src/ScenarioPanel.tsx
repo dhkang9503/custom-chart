@@ -30,7 +30,7 @@ import {
 } from './model.ts'
 import {
   closed,
-  expired,
+  reviewDue,
   drawingFractal,
   kst,
   metrics,
@@ -83,14 +83,7 @@ const mapDescription = (f: Fractal) =>
     .join(' → ')
 const visibility = (hide: boolean) => (hide ? <EyeOff /> : <Eye />)
 const rightSide = (trade: Trade) => (trade.side === 'LONG' ? 'green' : 'red')
-function exitRule(t: Trade) {
-  return [
-    t.cancel ? money(t.cancel) + ' ' + t.trigger : '',
-    t.deadline ? stamp(t.deadline) + ' KST' : '',
-  ]
-    .filter(Boolean)
-    .join(' 또는 ')
-}
+const cancelRule = (t: Trade) => t.cancel ? money(t.cancel) + ' ' + t.trigger : '없음'
 function Ratio({ trade: t }: { trade: Trade }) {
   const { entry, ratio, gainPct, lossPct } = metrics(t)
   return (
@@ -436,7 +429,7 @@ function EditorForm({
             <div className="sc-block">
               <div className="sc-line">
                 <b>미체결 시 폐기</b>
-                <small>가격 또는 기한</small>
+                <small>바이낸스 선물 1분봉</small>
               </div>
               <div className="sc-row sc-rule">
                 {priceField('cancel', '폐기 가격', '선택')}
@@ -448,15 +441,17 @@ function EditorForm({
                   </select>
                 </label>
               </div>
+              <p>
+                매집 구간보다 폐기 가격에 먼저 닿으면 자동 폐기해요. 매집 구간에 먼저 닿으면
+                체결 확인을 기다려요. 거래소 주문은 직접 취소해야 해요.
+              </p>
+            </div>
+            <div className="sc-block sc-reminder">
               <label>
-                폐기 기한 (한국 시간)
+                재검토 기한 (한국 시간)
                 <input type="datetime-local" {...bind('deadline')} />
               </label>
-              <p>
-                바이낸스 선물 1분봉 기준이에요. 미체결 상태에서 먼저 닿은 가격이나 기한으로 자동
-                폐기해요. 매집 구간에 먼저 닿으면 체결 확인을 기다려요. 거래소 예약 주문은 직접
-                취소해야 해요.
-              </p>
+              <p>대기 중 기한이 지나면 ‘재검토 필요’로 표시하고 가격 감시는 계속해요.</p>
             </div>
           </>
         )}
@@ -615,6 +610,7 @@ export default function ScenarioPanel(ctx: Props) {
   function trade(t: Trade) {
     const r = ctx.records.find((v) => v.id === t.id)
     const held = t.stage === '대기' && r?.touched
+    const due = reviewDue(t)
     const parent = plans.find((m) => m.id === t.parent)
     return (
       <article className="sc-card sc-trade" key={t.id}>
@@ -655,10 +651,20 @@ export default function ScenarioPanel(ctx: Props) {
           <span>리스크 {t.risk}%</span>
           <span>예상 손익비 1 : {metrics(t).ratio.toFixed(2)}</span>
         </div>
-        {(t.stage === '대기' || t.stage === '폐기') && (
-          <p className={expired(t) ? 'sc-warn' : ''}>
-            {expired(t) ? '기한 경과' : '미체결 폐기'} · {exitRule(t)}
-          </p>
+        {(t.stage === '대기' || t.stage === '폐기') && t.cancel !== undefined && (
+          <p>미체결 폐기 · {cancelRule(t)}</p>
+        )}
+        {t.stage === '대기' && t.deadline !== undefined && (
+          <div className={due ? 'sc-reminder sc-due' : 'sc-reminder'} role="status">
+            <span>
+              <b>{due ? '재검토 필요' : '재검토 기한'}</b> · {stamp(t.deadline)} KST
+            </span>
+            {due && (
+              <button onClick={() => open({ kind: 'trade', original: t })}>
+                재검토 <ChevronRight />
+              </button>
+            )}
+          </div>
         )}
         {r && (
           <div className="sc-watch">
@@ -726,7 +732,14 @@ export default function ScenarioPanel(ctx: Props) {
                   익절 {money(r.original.tp)} · 손절 {money(r.original.sl)} · 1 :{' '}
                   {metrics(r.original).ratio.toFixed(2)}
                   <br />
-                  리스크 {r.original.risk}% · 폐기 {exitRule(r.original)}
+                  리스크 {r.original.risk}% · 미체결 폐기 {cancelRule(r.original)}
+                  {r.original.deadline && (
+                    <>
+                      <br />
+                      {r.cause === '기한 만료' ? '당시 폐기 기한' : '재검토 기한'} ·{' '}
+                      {stamp(r.original.deadline)} KST
+                    </>
+                  )}
                   <br />
                   {r.original.reason}
                 </p>
@@ -926,6 +939,7 @@ export default function ScenarioPanel(ctx: Props) {
                       <span>익절</span>
                       <span>손절</span>
                       <span>폐기</span>
+                      <span>재검토</span>
                     </div>
                   )}
                 </div>
@@ -939,7 +953,7 @@ export default function ScenarioPanel(ctx: Props) {
               {trades.filter((t) => !macros.some((m) => m.id === t.parent)).map(trade)}
               {!!trades.length && (
                 <p className="sc-tip">
-                  미체결 폐기만 자동으로 기록해요. 체결·익절·손절은 직접 변경해요. 거래소 주문은
+                  미체결 폐기선 도달만 자동으로 기록해요. 체결·익절·손절은 직접 변경해요. 거래소 주문은
                   취소되지 않아요.
                 </p>
               )}

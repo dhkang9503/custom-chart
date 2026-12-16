@@ -1,4 +1,4 @@
-import {metrics,type Plan } from './scenario.ts'
+import { metrics, reviewDue, type Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import {
   anchorNames,
@@ -276,7 +276,8 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[]) {
   const tags: { label: string; y: number; tint: string }[] = []
   const purple = '#c0a1ff',
     gold = '#ffb455',
-    gray = '#b891ff'
+    cancelColor = '#b891ff',
+    reviewColor = '#b9bdc4'
   function guide(p: number, label: string, tint: string, dash: number[] = [5,4]) {
     const y = co.y(p)
     if (y < 0 || y > h) return
@@ -326,12 +327,13 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[]) {
     guide(p.tp, '익절', up)
     guide(p.sl, '손절', down)
     if (p.stage === '대기' || p.stage === '폐기') {
-      if (p.cancel) guide(p.cancel, '폐기' + (p.trigger === '이하' ? '↓' : '↑'), gray, [4, 5])
+      if (p.cancel) guide(p.cancel, '폐기' + (p.trigger === '이하' ? '↓' : '↑'), cancelColor, [4, 5])
       if (p.deadline) {
         const x = co.x(p.deadline)
         if (x >= 0 && x <= w) {
-          line(ctx, { x, y: 0 }, { x, y: h }, gray + 'a8', 1, [4, 5])
-          chip(ctx, '폐기 기한', clamp(x, 36, w - 36), h - 12, '#212b3aed', gray, 68)
+          const label = reviewDue(p) ? '재검토 필요' : '재검토 기한'
+          line(ctx, { x, y: 0 }, { x, y: h }, reviewColor + 'be', 1, [4, 5])
+          chip(ctx, label, clamp(x, 40, w - 40), h - 12, '#25272bed', reviewColor, 76)
         }
       }
     }

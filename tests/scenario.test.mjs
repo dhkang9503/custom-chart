@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { DAY } from '../src/model.ts'
 import {
   closed,
-  expired,
+  reviewDue,
   kst,
   metrics,
   parsePrice,
@@ -72,12 +72,15 @@ test('price grouping and KST deadlines across month boundaries, manual lifecycle
   const timed = { ...trade, cancel: undefined, deadline: now }
   assert.ok(problem({ ...timed, deadline: undefined }))
   assert.equal(problem(timed), '')
-  assert.equal(expired(timed, now - 1), false)
-  assert.equal(expired(timed, now), true)
+  assert.equal(reviewDue(timed, now - 1), false)
+  assert.equal(reviewDue(timed, now), true)
   assert.equal(closed(timed), false)
+  assert.equal(reviewDue(trade, now), false)
+  assert.equal(reviewDue({ ...timed, deadline: now + DAY }, now), false)
+  assert.ok(validPlans([macro, timed]))
   for (const stage of ['부분체결', '진입', '익절', '손절', '폐기']) {
     const t = { ...timed, stage }
-    assert.equal(expired(t, now), false)
+    assert.equal(reviewDue(t, now), false)
     assert.equal(closed(t), ['익절', '손절', '폐기'].includes(stage))
   }
 })

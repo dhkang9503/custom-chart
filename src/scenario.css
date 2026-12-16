@@ -8,6 +8,20 @@ header .plan-open {
   background: #241f34;
   border-radius: 8px;
 }
+header .plan-open.review-due {
+  position: relative;
+}
+header .plan-open.review-due::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 8px;
+  height: 8px;
+  background: #b9bdc4;
+  border: 2px solid var(--bar);
+  border-radius: 50%;
+}
 header .plan-open svg {
   width: 16px;
   height: 16px;
@@ -196,6 +210,49 @@ header .plan-open b {
 }
 .sc-legend span:nth-child(5)::before {
   border-color: var(--violet);
+}
+.sc-legend span:nth-child(6)::before {
+  border-color: #b9bdc4;
+}
+.sc-panel .sc-reminder,
+.sc-panel .sc-reminder label,
+.sc-panel .sc-reminder input,
+.sc-panel .sc-reminder p {
+  color: #b9bdc4;
+}
+.sc-block.sc-reminder {
+  border-color: #41444a;
+  background: #202328;
+}
+.sc-block.sc-reminder label {
+  margin-top: 0;
+}
+.sc-card .sc-reminder {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin-top: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.sc-card .sc-due {
+  background: #292c31;
+  border-radius: 7px;
+  padding: 3px 8px;
+  color: #d1d3d7;
+}
+.sc-due button {
+  color: inherit;
+  min-height: 32px;
+  padding: 0 2px;
+  margin-left: auto;
+  font-size: 12px;
+  gap: 1px;
+}
+.sc-due svg {
+  width: 14px;
+  height: 14px;
 }
 .sc-card,
 .sc-summary,
