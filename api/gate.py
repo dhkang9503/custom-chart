@@ -204,8 +204,10 @@ class Gate:
 
     def fill(self, t):
         size = number(t["size"])
+        # my_trades_timerange uses trade_id, while my_trades uses id.
+        trade_id = oid(t.get("trade_id", t.get("id")))
         return {
-            "id": oid(t["id"]), "orderId": oid(t["order_id"]), "at": ms(t["create_time"]),
+            "id": trade_id, "orderId": oid(t["order_id"]), "at": ms(t["create_time"]),
             "side": "BUY" if size > 0 else "SELL", "price": number(t["price"]),
             "quantity": self.btc(size), "closedQuantity": self.btc(t["close_size"]) if t.get("close_size") is not None else None,
             "fee": optional(t.get("fee")), "role": t.get("role"),
