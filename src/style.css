@@ -940,3 +940,75 @@ dialog.research { color: #edf1fa; margin:auto; width:min(94vw,404px); padding:0;
   .fib-actions {max-width:100%;min-width:0;gap:1px}
   .fib-actions button {flex:1;flex-direction:column;padding:0 1px;font-size:10.5px;min-width:0}
 }
+.header-action[data-room] {
+  position: relative;
+}
+.header-action[data-room]::after {
+  content: '';
+  position: absolute;
+  right: 2px;
+  top: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bar);
+}
+.header-action[data-room='ok']::after {
+  background: #36cead;
+}
+.header-action[data-room='conflict']::after {
+  background: #f56b7a;
+}
+.sharing .primary {
+  display: flex;
+  width: 100%;
+  background: var(--accent);
+  color: #1b1610;
+  font-weight: 700;
+  font-size: 14px;
+  min-height: 44px;
+  margin: 12px auto;
+}
+.sharing .primary svg,
+.sharing-summary svg {
+  width: 19px;
+}
+.sharing-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 12px;
+  color: #8be4c9;
+  font-size: 15px;
+  background: #102c2e;
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+.sharing-summary small {
+  display: block;
+  color: #b2ceca;
+  font-size: 12px;
+  line-height: 1.5;
+  margin-top: 4px;
+}
+.sharing input {
+  width: 100%;
+  user-select: text;
+  -webkit-user-select: text;
+  display: block;
+  border: 1px solid #344257;
+  border-radius: 9px;
+  padding: 11px;
+  background: #0d1623;
+  font: inherit;
+  font-size: 16px;
+  color: #e6ebf3;
+}
+.sharing p.caution {
+  color: var(--accent);
+}
+.sharing p {
+  font-size: 13px;
+  word-break: keep-all;
+}

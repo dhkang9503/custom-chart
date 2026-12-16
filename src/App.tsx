@@ -82,7 +82,9 @@ import {
   type Mode,
 } from './model.ts'
 import { useMarket } from './market.ts'
-import { useWorkspace, type Workspace } from './workspace.ts'
+import Sharing from './Sharing.tsx'
+import { focusView, invitation } from './room.ts'
+import { shared, personalDrawings, useWorkspace, type Workspace } from './workspace.ts'
 
 const tools = {
   pointer: [MousePointer2, '선택'],
@@ -103,12 +105,12 @@ const states = {
   gap: '일부 누락',
 }
 const markerNames = ['과거', '현재']
-type Menu = 'settings' | 'magnet' | 'clear' | 'mapping' | 'connection'
+type Menu = 'sharing' | 'settings' | 'magnet' | 'clear' | 'mapping' | 'connection'
 type Setup = { mode: 'sync' | 'map'; points: Anchors; count: number; fixed: number }
 const keyList = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
 
 export default function App() {
-  const { doc, setDoc, status, conflict, choose } = useWorkspace()
+  const { doc, setDoc, status, conflict, choose, count, epoch } = useWorkspace()
   const { period, mode, drawings, anchors, magnet } = doc
   const [reload, setReload] = useState(0)
   const feed = useMarket(reload)
@@ -119,12 +121,30 @@ export default function App() {
   const [selected, setSelected] = useState<string>()
   const [draft, setDraft] = useState<Drawing>()
   const [tool, setTool] = useState<Tool>('pointer')
-  const [menu, setMenu] = useState<Menu>()
+  const [incoming,setIncoming]=useState(invitation)
+  const [menu, setMenu] = useState<Menu | undefined>(incoming!==undefined?'sharing':undefined)
+  useEffect(()=>{
+    const open=()=>{
+      const value=invitation()
+      if(value!==undefined){setIncoming(value);setMenu('sharing')}
+    }
+    window.addEventListener('hashchange',open)
+    return ()=>window.removeEventListener('hashchange',open)
+  },[])
+  useEffect(()=>{if(menu!=='sharing')setIncoming(undefined)},[menu])
+
   const [setup, setSetup] = useState<Setup>()
   const [message, setMessage] = useState('')
   const [fullscreen, setFullscreen] = useState(false)
   const [history, setHistory] = useState<Drawing[][]>([])
   const [redo, setRedo] = useState<Drawing[][]>([])
+  useEffect(()=>{
+    if(!epoch)return
+    setHistory([])
+    setRedo([])
+    setCursor(undefined)
+    setSelected(undefined)
+  },[epoch])
   const toastTimer = useRef(0)
   const step = periods[period]
   const data = useMemo(() => aggregate(feed.data, step), [feed.data, step])
@@ -595,7 +615,8 @@ export default function App() {
         </button>
         <div className="spacer" />
         <button
-          className={'header-action ' + (conflict ? 'red' : '')}
+          className={'header-action ' + (conflict ? 'red' : shared?'room-active':'')}
+          data-room={shared?(conflict?'conflict':status==='공유 저장 완료'?'ok':'wait'):undefined}
           title="설정"
           aria-label="설정"
           onClick={() => setMenu('settings')}
@@ -855,7 +876,8 @@ export default function App() {
               <h2>
                 {
                   {
-                    settings: '차트 설정',
+                    settings: shared?'공유 차트 설정':'차트 설정',
+                    sharing: '비공개 작도 공유',
                     magnet: '자석 강도',
                     clear: '작도 전체 삭제',
                     mapping: '기준점 설정',
@@ -961,8 +983,29 @@ export default function App() {
                 )}
               </>
             )}
+            {menu === 'sharing' && <Sharing key={incoming} incoming={incoming} status={status} count={count} hasItems={!!drawings.length}
+              focus={()=>{
+                cancel()
+                const last=drawings.at(-1)!
+                setExpanded(undefined)
+                const next=pair(s=>fullView(s,periods['4H']))
+                next[last.side]=focusView([last],last.side)!
+                patch({mode:'free',ghost:false,period:'4H',views:next})
+                setSelected(last.id)
+              }}
+              add={()=>{
+                const ids=new Set(drawings.map(d=>d.id))
+                const extra=personalDrawings().filter(d=>!ids.has(d.id))
+                if(extra.length)commit([...drawings,...extra])
+                cancel()
+                notify(extra.length+'개를 공유 차트에 복사했어요.')
+              }}
+            />}
             {menu === 'settings' && (
               <>
+                <button className="option" onClick={()=>setMenu('sharing')}>
+                  <Cloud/><span>비공개 작도 공유<small>{shared?status+' · '+count+'/2 연결':'개인 차트 · 다른 기기와 연결'}</small></span><ChevronRight/>
+                </button>
                 <button className="option" onClick={() => patch({ percent: !doc.percent })}>
                   <Percent />
                   <span>
@@ -992,22 +1035,22 @@ export default function App() {
                   onClick={() => setMenu('clear')}
                 >
                   <Trash2 />
-                  <span>작도 전체 삭제 ({drawings.length})</span>
+                  <span>{shared?'공유 작도 전체 삭제':'작도 전체 삭제'} ({drawings.length})</span>
                 </button>
                 <div className="option">
                   <Cloud />
                   <span>
-                    {status}
+                    {shared?'공유 차트':status}
                     <small>시각과 1D 등락률은 UTC 기준</small>
                   </span>
                 </div>
                 {conflict && (
                   <>
                     <button className="option" onClick={() => choose('remote')}>
-                      서버 저장본 불러오기
+                      {shared?'충돌한 작도는 상대 기기 버전 유지':'서버 저장본 불러오기'}
                     </button>
                     <button className="option" onClick={() => choose('local')}>
-                      이 기기 저장본으로 서버 갱신
+                      {shared?'충돌한 작도는 내 버전 유지':'이 기기 저장본으로 서버 갱신'}
                     </button>
                   </>
                 )}
@@ -1027,7 +1070,7 @@ export default function App() {
             )}
             {menu === 'clear' && (
               <>
-                <p>두 차트의 작도 {drawings.length}개를 모두 지울까요?</p>
+                <p>{shared?'상대방에게도 반영돼요. 공유 차트의':'두 차트의'} 작도 {drawings.length}개를 모두 지울까요?</p>
                 <button
                   className="option red"
                   onClick={() => {

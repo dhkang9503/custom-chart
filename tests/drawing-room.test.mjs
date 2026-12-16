@@ -1,0 +1,110 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import worker, { DrawingRoom, validDrawings } from '../worker/index.js'
+import { reconcile, splitInvite } from '../src/room.ts'
+
+const a = 'a'.repeat(32),
+  b = 'b'.repeat(32),
+  c = 'c'.repeat(32),
+  ticket = 'd'.repeat(32),
+  room = 'e'.repeat(32)
+function store() {
+  let data
+  const storage = {
+    transaction(fn) {
+      return fn({
+        get: async () => structuredClone(data),
+        put: async (_, r) => {
+          data = structuredClone(r)
+        },
+      })
+    },
+  }
+  const server = new DrawingRoom({ storage })
+  return {
+    state: () => data,
+    send: async (key, action, opts = {}) =>
+      server.fetch(
+        new Request('https://room.local/', {
+          method: 'POST',
+          body: JSON.stringify({ key, action, ...opts }),
+        }),
+      ),
+  }
+}
+const item = (id, p) => ({
+  id,
+  side: 1,
+  points: [{ p, t: 1739750400000, snapped: true }],
+  tool: 'horizontal',
+})
+const x = item('one', 100),
+  y = item('two', 200),
+  z = item('one', 101)
+
+test('two device limit, expiry, one-use ticket, revocation and no returned credentials', async () => {
+  const { state, send } = store()
+  assert.equal((await send(b, 'read')).status, 403)
+  assert.equal((await send(a, 'create')).status, 200)
+  await send(a, 'invite', { ticket })
+  assert.equal(JSON.stringify(state()).includes(ticket), false)
+  state().deadline = Date.now() - 1
+  assert.equal((await send(b, 'join', { ticket })).status, 403)
+  await send(a, 'invite', { ticket })
+  assert.equal((await send(b, 'join', { ticket })).status, 200)
+  assert.equal((await send(c, 'join', { ticket })).status, 403)
+  assert.equal((await send(c, 'save', { revision: 1, drawings: [x] })).status, 403)
+  assert.equal((await send(c, 'create')).status, 403)
+  assert.deepEqual(await (await send(b, 'read')).json(), { drawings: [], count: 2, revision: 1 })
+  assert.equal((await send(a, 'invite', { ticket })).status, 403)
+  await send(b, 'unlink')
+  assert.equal((await send(a, 'read')).status, 403)
+  assert.equal((await send(a, 'join', { ticket })).status, 403)
+  assert.equal((await send(b, 'read')).status, 200)
+})
+test('wrong revision is rejected, member can edit and remove drawings', async () => {
+  const { send } = store()
+  await send(a, 'create')
+  await send(a, 'invite', { ticket })
+  await send(b, 'join', { ticket })
+  await send(a, 'save', { revision: 1, drawings: [x] })
+  const stale = await send(b, 'save', { revision: 1, drawings: [y] })
+  assert.equal(stale.status, 409)
+  assert.deepEqual(await stale.json(), { revision: 2, drawings: [x], count: 2 })
+  assert.deepEqual(await (await send(b, 'read', { revision: 2 })).json(), { revision: 2, count: 2 })
+  await send(b, 'save', { revision: 2, drawings: [z] })
+  assert.deepEqual((await (await send(a, 'read')).json()).drawings, [z])
+  await send(b, 'save', { revision: 3, drawings: [] })
+  assert.deepEqual((await (await send(a, 'read')).json()).drawings, [])
+})
+test('distinct additions merge and same item edits require explicit choice', () => {
+  assert.deepEqual(reconcile([], [x], [y]), [y, x])
+  assert.deepEqual(reconcile([x], [z], [x, y]), [z, y])
+  assert.deepEqual(reconcile([x], [], [x, y]), [y])
+  assert.equal(reconcile([x], [z], []), undefined)
+  assert.equal(reconcile([x], [], [z]), undefined)
+  assert.deepEqual(reconcile([x], [z], [y], 'remote'), [y])
+  assert.deepEqual(reconcile([x], [z], [y], 'local'), [y, z])
+})
+test('invalid and unrelated client data cannot enter a room', async () => {
+  assert.ok(validDrawings([x, y]))
+  for (const data of [
+    [x, x],
+    [{ ...x, side: 2 }],
+    [{ ...x, tool: 'constructor' }],
+    [{ ...x, points: [{ p: Infinity, t: 0 }] }],
+    [{ ...x, foo: 1 }],
+    [{ ...x, points: [] }],
+    {},
+  ]) {
+    assert.equal(validDrawings(data), false)
+  }
+  assert.throws(() => splitInvite('not a link'))
+  assert.deepEqual(splitInvite('https://example.net/#join=' + room + '.' + ticket), { room, ticket })
+  const req = new Request('https://chart.local/api/drawing-room', {
+    method: 'POST',
+    headers: { Origin: 'https://bad.local', 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+  assert.equal((await worker.fetch(req, {})).status, 403)
+})

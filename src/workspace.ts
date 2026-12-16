@@ -1,3 +1,12 @@
+import {
+  cacheKey,
+  focusView,
+  getMember,
+  isActive,
+  reconcile,
+  requestRoom,
+  type Snapshot,
+} from './room.ts'
 import { useEffect, useState, useRef } from 'react'
 import {
   anchorNames,
@@ -103,7 +112,7 @@ function load() {
   return defaults()
 }
 
-export function useWorkspace() {
+function usePersonalWorkspace() {
   const [doc, setDoc] = useState<Workspace>(load)
   const [status, setStatus] = useState('기기 저장')
   const [conflict, setConflict] = useState(false)
@@ -223,5 +232,127 @@ export function useWorkspace() {
     const timer = setTimeout(push, 900)
     return () => clearTimeout(timer)
   }, [doc])
-  return { doc, setDoc, status, conflict, choose: readCloud }
+  return { doc, setDoc, status, conflict, choose: readCloud, epoch: 0, count: 0 }
 }
+
+export const shared = isActive()
+export const personalDrawings = () => load().drawings
+const member = getMember()
+function loadShared() {
+  const stored = JSON.parse(localStorage.getItem(cacheKey(member!)) ?? '{}')
+  const base: Snapshot = stored.base ?? { revision: 0, drawings: [], count: 1 }
+  const doc: Workspace = validate(stored.doc) ? stored.doc : defaults()
+  if (!validate(stored.doc)) {
+    doc.drawings = base.drawings
+    doc.period = '4H'
+    doc.views = pair((side) => focusView(doc.drawings, side) ?? fullView(side, periods['4H']))
+  }
+  return { doc, base }
+}
+function useSharedWorkspace() {
+  const [{ doc: initial, base: original }] = useState(loadShared)
+  const [doc, display] = useState(initial)
+  const [status, setStatus] = useState('공유 연결 중')
+  const [count, setCount] = useState(original.count)
+  const [epoch, setEpoch] = useState(0)
+  const [conflict, setConflict] = useState(false)
+  const current = useRef(initial)
+  const base = useRef(original)
+  const remote = useRef<Snapshot | undefined>(undefined)
+  const busy = useRef(false)
+  const stopped = useRef(false)
+  const dirty = () => JSON.stringify(current.current.drawings) !== JSON.stringify(base.current.drawings)
+  function persist() {
+    try {
+      localStorage.setItem(
+        cacheKey(member!),
+        JSON.stringify({ doc: current.current, base: base.current }),
+      )
+    } catch {
+      setStatus('기기 저장 실패')
+    }
+  }
+  function setDoc(next: (prev: Workspace) => Workspace) {
+    const prev = current.current
+    current.current = next(prev)
+    display(current.current)
+    if (current.current.drawings !== prev.drawings) {
+      if (!remote.current) setStatus('공유 저장 대기')
+      persist()
+    }
+  }
+  function accept(snap: Snapshot, preference?: 'local' | 'remote') {
+    const items = reconcile(base.current.drawings, current.current.drawings, snap.drawings, preference)
+    if (!items) {
+      remote.current = snap
+      setConflict(true)
+      setStatus('같은 작도 동시 수정')
+      return
+    }
+    remote.current = undefined
+    setConflict(false)
+    base.current = snap
+    if (JSON.stringify(current.current.drawings) !== JSON.stringify(items)) {
+      current.current = { ...current.current, drawings: items }
+      display(current.current)
+      setEpoch((e) => e + 1)
+    }
+    persist()
+    setStatus(dirty() ? '공유 저장 대기' : '공유 저장 완료')
+  }
+  async function sync() {
+    if (stopped.current || busy.current || remote.current || document.hidden) return
+    busy.current = true
+    const sending = dirty()
+    try {
+      const { snap, conflict: concurrent } = await requestRoom(member!, sending ? 'save' : 'read', {
+        revision: base.current.revision,
+        drawings: sending ? current.current.drawings : undefined,
+      })
+      if (stopped.current) return
+      setCount(snap.count)
+      if (sending && !concurrent) {
+        // A newer local stroke might already be queued behind this acknowledgement.
+        base.current = snap
+        persist()
+      } else if (snap.drawings) {
+        accept(snap)
+        return
+      }
+      setStatus(dirty() ? '공유 저장 대기' : '공유 저장 완료')
+    } catch (err) {
+      setStatus(err instanceof Error && err.name === 'Error' ? err.message : '연결 끊김 · 재시도 중')
+    } finally {
+      busy.current = false
+    }
+  }
+  function choose(which: 'remote' | 'local') {
+    if (remote.current) accept(remote.current, which)
+    void sync()
+  }
+  useEffect(() => {
+    stopped.current = false
+    void sync()
+    const timer = window.setInterval(sync, 4000)
+    document.addEventListener('visibilitychange', sync)
+    window.addEventListener('online', sync)
+    return () => {
+      stopped.current = true
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', sync)
+      window.removeEventListener('online', sync)
+    }
+  }, [])
+  useEffect(() => {
+    persist()
+  }, [doc])
+  useEffect(() => {
+    if (!dirty()) return
+    const t = window.setTimeout(sync, 300)
+    return () => clearTimeout(t)
+  }, [doc.drawings])
+  return { doc, setDoc, status, conflict, choose, epoch, count }
+}
+
+// Switching rooms reloads once so gestures, selection and undo history never cross workspaces.
+export const useWorkspace = shared ? useSharedWorkspace : usePersonalWorkspace
