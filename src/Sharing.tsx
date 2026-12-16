@@ -23,7 +23,6 @@ export default function Sharing({
   const [link, setLink] = useState(incoming ?? '')
   const [generated, show] = useState('')
   const [busy, wait] = useState(false)
-  const [fingerprint, identify] = useState('')
   const [message, note] = useState('')
   const [joining, join] = useState(incoming !== undefined)
   const [confirm, ask] = useState<'unlink' | 'import'>()
@@ -67,6 +66,7 @@ export default function Sharing({
       {joining ? (
         <>
           <p>공유 차트에서는 최대 {ROOM_CAPACITY}개 브라우저가 작도와 시나리오를 함께 수정해요. 기존 개인 차트는 그대로 보관돼요.</p>
+          <p>Gate를 연동한 차트에서는 연결된 모든 브라우저가 같은 조회·주문 권한을 가져요.</p>
           {member && <p className="caution">다른 공유 차트에 연결하면 현재 공유 차트에서 나가요.</p>}
           {!incoming && (
             <input
@@ -114,8 +114,9 @@ export default function Sharing({
               </button>
               {count < ROOM_CAPACITY ? (
                 <>
-                  <p>
-                    브라우저마다 새 링크가 필요해요. 연결 링크는 24시간 동안 한 번만 쓸 수 있어요. 새로 발급하면 이전 링크는 만료돼요.
+                  <p>연결 링크는 24시간 동안 한 번 쓸 수 있어요. 새로 만들면 이전 링크는 만료돼요.</p>
+                  <p className="caution">
+                    Gate를 연동하면 연결된 모든 브라우저에서 계좌를 볼 수 있고, 실주문을 켜면 주문도 가능해요. 본인 기기에서만 링크를 여세요.
                   </p>
                   <button className="primary" disabled={busy} onClick={() => run(invite)}>
                     <Link2 />
@@ -204,17 +205,18 @@ export default function Sharing({
                   취소
                 </button>
               )}
-              {member && <details>
-                <summary>거래소 조회 기기 등록 정보</summary>
-                <p>조회 권한은 공유와 별개예요. 아래 값은 Cloudflare 설정에만 사용하세요.</p>
-                <input aria-label="공유 차트 ID" readOnly value={member.room} onFocus={e=>e.currentTarget.select()} />
-                {fingerprint
-                  ? <input aria-label="조회 기기 ID" readOnly value={fingerprint} onFocus={e=>e.currentTarget.select()} />
-                  : <button className="option" onClick={async()=>{
-                    const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(member.key))
-                    identify(Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join(''))
-                  }}>조회 기기 ID 표시</button>}
-              </details>}
+              {member && (
+                <details>
+                  <summary>공유 차트 ID</summary>
+                  <p>Gate 연동 시 Cloudflare의 EXCHANGE_ROOM_ID에 이 값을 한 번만 설정하세요.</p>
+                  <input
+                    aria-label="공유 차트 ID"
+                    readOnly
+                    value={member.room}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                </details>
+              )}
               {status === '연결 권한 없음' && (
                 <button className="option" onClick={() => join(true)}>
                   새 연결 링크로 참여

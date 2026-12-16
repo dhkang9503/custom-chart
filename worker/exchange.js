@@ -109,8 +109,7 @@ export async function exchange(request, env) {
   if (
     !token.test(env.EXCHANGE_ROOM_ID ?? '') ||
     !(env.PROXY_SECRET?.length >= 32) ||
-    !env.EXCHANGE_API_ORIGIN ||
-    !env.EXCHANGE_DEVICE_IDS
+    !env.EXCHANGE_API_ORIGIN
   )
     return response({ error: 'disabled' }, 503)
   const room = env.ROOMS.get(env.ROOMS.idFromName(env.EXCHANGE_ROOM_ID))
@@ -146,9 +145,8 @@ export async function notify(storage, events) {
 }
 
 export async function readExchange(storage, env, member, resource, send = fetch) {
-  const allowed = env.EXCHANGE_DEVICE_IDS.split(',').map((v) => v.trim())
   const paired = async () => (await storage.get('room'))?.members.includes(member)
-  if (!resources.has(resource) || !allowed.includes(member) || !(await paired())) return denied()
+  if (!resources.has(resource) || !(await paired())) return denied()
   const time = String(Math.floor(Date.now() / 1000))
   const nonce = crypto.randomUUID().replaceAll('-', '')
   const path = '/v1/' + resource + '?symbol=BTCUSDT'
@@ -197,7 +195,7 @@ export async function readExchange(storage, env, member, resource, send = fetch)
       )
         throw Error()
       for (const k of ['account', 'position', 'orders', 'fills', 'history']) payload[k] = data[k]
-      payload.canTrade = data.enabled === true && trader(env, member)
+      payload.canTrade = data.enabled === true && tradingConfigured(env)
       if (data.trading) payload.trading = data.trading
       payload.events = ((await storage.get('exchange-events')) ?? []).slice(0, 30)
     } else if (resource !== 'health') payload[resource] = data[resource]
@@ -208,10 +206,8 @@ export async function readExchange(storage, env, member, resource, send = fetch)
   }
 }
 
-const trader = (env, member) =>
-  env.TRADE_SECRET?.length >= 32 &&
-  env.TRADE_SECRET !== env.PROXY_SECRET &&
-  (env.TRADE_DEVICE_IDS ?? '').split(',').some((v) => v.trim() === member)
+const tradingConfigured = (env) =>
+  env.TRADE_SECRET?.length >= 32 && env.TRADE_SECRET !== env.PROXY_SECRET
 
 async function signed(env, method, path, body, send) {
   const time = String(Math.floor(Date.now() / 1000))
@@ -245,10 +241,7 @@ export function unchanged(a, b) {
 
 export async function tradeCommand(storage, env, member, resource, input, send = fetch) {
   if (
-    !trader(env, member) ||
-    !env.EXCHANGE_DEVICE_IDS.split(',')
-      .map((x) => x.trim())
-      .includes(member) ||
+    !tradingConfigured(env) ||
     !['preview', 'execute', 'manage'].includes(resource) ||
     !input ||
     typeof input !== 'object'
@@ -256,7 +249,7 @@ export async function tradeCommand(storage, env, member, resource, input, send =
     return denied()
   const args = await storage.transaction(async (tx) => {
     const room = await tx.get('room')
-    if (!room?.members.includes(member)) return
+    if (!room?.members.includes(member)) return null
     const t = activeTrade(room.plans ?? [])
     if (!t) return
     const { ticket } = input
@@ -300,6 +293,7 @@ export async function tradeCommand(storage, env, member, resource, input, send =
     await tx.setAlarm(Date.now() + 1500)
     return { member, plan, ticket }
   })
+  if (args === null) return denied()
   if (!args) return response({ error: 'stale' }, 409)
   try {
     const result = await signed(env, 'POST', '/v1/' + resource, JSON.stringify(args), send)
