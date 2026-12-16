@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac, createHash, randomBytes } from 'node:crypto'
 import worker, { DrawingRoom } from '../worker/index.js'
-import { readExchange } from '../worker/exchange.js'
+import { readExchange, tradeCommand, syncExecution } from '../worker/exchange.js'
 import { comparePlan } from '../src/exchange.ts'
 
 const id = () => randomBytes(16).toString('hex')
@@ -13,6 +13,7 @@ const room = id(),
   peer = id()
 const member = digest(key)
 const chart = 'https://chart.invalid'
+const api = 'http://127.0.0.1:8789'
 const payload = () => ({
   exchange: 'gate',
   symbol: 'BTCUSDT',
@@ -47,7 +48,7 @@ function setup() {
   const env = {
     EXCHANGE_ROOM_ID: room,
     PROXY_SECRET: id() + id(),
-    EXCHANGE_API_ORIGIN: 'https://api.invalid',
+    CHART_API: { fetch: async () => assert.fail('Unexpected call to EC2') },
     ROOMS: {
       idFromName: (r) => r,
       get: (r) => {
@@ -95,11 +96,14 @@ test('an unused invitation, a different room or a revoked key cannot read the ac
 
 test('GET allowlist, signed request and response isolation, including revocation in flight', async () => {
   const { env, data, storage } = setup()
-  const call = (name, send) => readExchange(storage, env, member, name, send)
+  const call = (name, send) => {
+    env.CHART_API.fetch = send
+    return readExchange(storage, env, member, name)
+  }
   for (const name of ['account', 'positions', 'orders', 'fills', 'history', 'health', 'snapshot']) {
     const result = await call(name, async (url, options) => {
       const path = '/v1/' + name + '?symbol=BTCUSDT'
-      assert.equal(url, env.EXCHANGE_API_ORIGIN + path)
+      assert.equal(url, api + path)
       assert.equal(options.method, 'GET')
       assert.equal(options.redirect, 'manual')
       const h = options.headers
@@ -123,25 +127,46 @@ test('GET allowlist, signed request and response isolation, including revocation
   assert.equal(revoked.status, 403)
 })
 
-test('stale, insecure, failed or malformed API responses do not reach the browser', async () => {
+test('stale, redirected, failed or malformed VPC responses do not reach the browser', async () => {
   const { env, storage } = setup()
   for (const response of [
     Response.json({ ...payload(), fresh: false }),
     Response.json({ ...payload(), syncedAt: 0 }),
     Response.json({ ...payload(), position: undefined }),
     Response.json({ message: 'private error' }, { status: 401 }),
+    Response.json(payload(), { status: 307, headers: { Location: 'https://example.invalid' } }),
   ]) {
-    const res = await readExchange(storage, env, member, 'snapshot', async () => response)
+    env.CHART_API.fetch = async () => response
+    const res = await readExchange(storage, env, member, 'snapshot')
     assert.equal(res.status, 503)
     assert.deepEqual(await res.json(), { error: 'unavailable' })
   }
-  env.EXCHANGE_API_ORIGIN = 'http://invalid'
-  let called = false
-  const res = await readExchange(storage, env, member, 'snapshot', async () => {
-    called = true
-  })
-  assert.equal(res.status, 503)
-  assert.equal(called, false)
+})
+
+test('missing room or proxy configuration keeps a bound service disabled', async () => {
+  const { env } = setup()
+  for (const missing of [{ EXCHANGE_ROOM_ID: '' }, { PROXY_SECRET: 'short' }]) {
+    const result = await worker.fetch(request('exchange/snapshot'), { ...env, ...missing })
+    assert.equal(result.status, 503)
+    assert.deepEqual(await result.json(), { error: 'disabled' })
+  }
+})
+
+test('no public fetch when VPC is missing or down, with legacy settings present', async (ctx) => {
+  const { env, t } = await liveRoom()
+  const internet = ctx.mock.method(globalThis, 'fetch', async () => Response.json(payload()))
+  env.EXCHANGE_API_ORIGIN = 'https://public.invalid'
+  const read = () => worker.fetch(request('exchange/snapshot'), env)
+  const preview = () => worker.fetch(request('exchange/preview', { key, room, command: { plan: t } }), env)
+  delete env.CHART_API
+  assert.equal((await read()).status, 503)
+  assert.equal((await preview()).status, 503)
+  env.CHART_API = { fetch: async () => { throw Error('tunnel offline') } }
+  const failed = await read()
+  assert.equal(failed.status, 503)
+  assert.deepEqual(await failed.json(), { error: 'unavailable' })
+  assert.equal((await preview()).status, 503)
+  assert.equal(internet.mock.callCount(), 0)
 })
 
 test('signed webhook retries are idempotent and never touch shared plan revisions or leak events', async () => {
@@ -159,9 +184,8 @@ test('signed webhook retries are idempotent and never touch shared plan revision
     await send(request('drawing-room', { room, key: peer, action: 'read' }))
   ).json()
   assert.deepEqual(shared, { revision: 7, count: 2, drawings: [] })
-  const res = await readExchange(storage, env, member, 'snapshot', async () =>
-    Response.json(payload()),
-  )
+  env.CHART_API.fetch = async () => Response.json(payload())
+  const res = await readExchange(storage, env, member, 'snapshot')
   const body = await res.json()
   assert.equal(body.events[0].id, events[0].id)
   assert.equal(body.events[0].other, undefined)
@@ -233,9 +257,8 @@ test('trading requires a distinct secret, API enablement and current room member
   const input = { plan: t, settings: { count: 5, shape: 'flat', leverage: 10 } }
   const submit = () => worker.fetch(request('exchange/preview', { key, room, command: input }), env)
   const canTrade = async (enabled) => {
-    const res = await readExchange(storage, env, member, 'snapshot', async () =>
-      Response.json({ ...payload(), enabled }),
-    )
+    env.CHART_API.fetch = async () => Response.json({ ...payload(), enabled })
+    const res = await readExchange(storage, env, member, 'snapshot')
     return (await res.json()).canTrade
   }
   assert.equal(await canTrade(false), false)
@@ -270,7 +293,9 @@ test('four paired browsers can each save a plan and trade a plan from another br
     assert.equal((await draw(next, 'join', { ticket })).status, 200)
   }
   const calls = []
-  ctx.mock.method(globalThis, 'fetch', async (url, options) => {
+  const internet = ctx.mock.method(globalThis, 'fetch', async () => Response.error())
+  env.CHART_API.fetch = async (url, options) => {
+    assert.equal(new URL(url).origin, api)
     const path = new URL(url).pathname
     if (path === '/v1/snapshot') return Response.json({ ...payload(), enabled: true })
     const command = JSON.parse(options.body)
@@ -278,7 +303,7 @@ test('four paired browsers can each save a plan and trade a plan from another br
     if (path === '/v1/preview')
       return Response.json({ ticket: id(), expires: Date.now() + 45000, quote: { orders: [{}] } })
     return Response.json({ accepted: true })
-  })
+  }
   for (const [index, author] of keys.entries()) {
     const operator = keys[(index + 1) % keys.length]
     const snap = await send(operator, 'exchange/snapshot')
@@ -307,14 +332,15 @@ test('four paired browsers can each save a plan and trade a plan from another br
     }
   }
   assert.equal(calls.filter((c) => c.path === '/v1/execute').length, 1)
+  assert.equal(internet.mock.callCount(), 0)
 })
 
 test('preview, execution lock, request signature, stale edits and private journal isolation', async () => {
   const { env, data, storage, t } = await liveRoom()
-  const { tradeCommand, syncExecution } = await import('../worker/exchange.js')
   const ticket = id()
   const requests = []
-  const send = async (url, options) => {
+  env.CHART_API.fetch = async (url, options) => {
+    assert.equal(new URL(url).origin, api)
     const path = new URL(url).pathname
     const h = options.headers
     assert.equal(options.method, 'POST')
@@ -335,7 +361,7 @@ test('preview, execution lock, request signature, stale edits and private journa
         : { accepted: true },
     )
   }
-  const call = (name, input) => tradeCommand(storage, env, member, name, input, send)
+  const call = (name, input) => tradeCommand(storage, env, member, name, input)
   const preview = {
     plan: t,
     settings: { count: 10, shape: 'flat', leverage: 10 },
@@ -365,13 +391,20 @@ test('preview, execution lock, request signature, stale edits and private journa
   assert.equal((await save([{ ...t, stage: '폐기' }])).status, 409)
   assert.equal((await save([{ ...t, review: '계획 유지' }])).status, 200)
   assert.equal((await call('manage', { ticket, revision: 1, action: 'cancel' })).status, 200)
-  await syncExecution(storage, env, lock, async () => {
-    throw Error('offline')
-  })
+  env.CHART_API.fetch = async () => { throw Error('offline') }
+  await syncExecution(storage, env, lock)
   assert.ok(data.get('room').execution && data.get('alarm'))
-  const mirror = (state, stage) =>
-    syncExecution(storage, env, lock, async () =>
-      Response.json({
+  const mirror = async (state, stage) => {
+    env.CHART_API.fetch = async (url, options) => {
+      const path = '/v1/lifecycle?ticket=' + ticket
+      assert.equal(url, api + path)
+      assert.equal(options.method, 'GET')
+      const h = options.headers
+      const mac = createHmac('sha256', env.PROXY_SECRET)
+        .update([h['X-Chart-Time'], h['X-Chart-Nonce'], 'GET', path, ''].join('\n'))
+        .digest('hex')
+      assert.equal(mac, h['X-Chart-Signature'])
+      return Response.json({
         state,
         stage,
         planId: 'btc',
@@ -379,8 +412,10 @@ test('preview, execution lock, request signature, stale edits and private journa
         sl: 50900,
         pnl: 900.99,
         ended: Date.now(),
-      }),
-    )
+      })
+    }
+    await syncExecution(storage, env, lock)
+  }
   await mirror('active', '부분체결')
   assert.equal(data.get('room').plans[0].stage, '부분체결')
   assert.equal(data.get('room').plans[0].sl, 50900)
@@ -396,26 +431,19 @@ test('preview, execution lock, request signature, stale edits and private journa
 })
 test('only confirmed cancellation ends a live scenario, even after an ambiguous POST', async () => {
   const { env, storage, data, t } = await liveRoom()
-  const { tradeCommand, syncExecution } = await import('../worker/exchange.js')
   const ticket = id()
-  await tradeCommand(storage, env, member, 'preview', { plan: t, settings: {} }, async () =>
-    Response.json({
-      ticket,
-      expires: Date.now() + 40000,
-      quote: { orders: [{}] },
-    }),
-  )
-  const lost = await tradeCommand(storage, env, member, 'execute', { ticket, plan: t }, async () => {
-    throw Error()
-  })
+  env.CHART_API.fetch = async () =>
+    Response.json({ ticket, expires: Date.now() + 40000, quote: { orders: [{}] } })
+  await tradeCommand(storage, env, member, 'preview', { plan: t, settings: {} })
+  env.CHART_API.fetch = async () => { throw Error('response lost') }
+  const lost = await tradeCommand(storage, env, member, 'execute', { ticket, plan: t })
   assert.equal(lost.status, 503)
   const lock = data.get('room').execution
   assert.ok(lock)
-  await syncExecution(storage, env, lock, async () =>
-    Response.json({ state: 'unused', expires: Date.now() + 1000 }),
-  )
+  env.CHART_API.fetch = async () => Response.json({ state: 'unused', expires: Date.now() + 1000 })
+  await syncExecution(storage, env, lock)
   assert.ok(data.get('room').execution)
-  await syncExecution(storage, env, lock, async () =>
+  env.CHART_API.fetch = async () =>
     Response.json({
       state: 'done',
       planId: 'btc',
@@ -424,8 +452,8 @@ test('only confirmed cancellation ends a live scenario, even after an ambiguous 
       tp: 44750,
       sl: 51200,
       ended: Date.now(),
-    }),
-  )
+    })
+  await syncExecution(storage, env, lock)
   assert.equal(data.get('room').records[0].cause, '폐기선 도달')
   assert.equal(data.get('room').plans[0].stage, '폐기')
   assert.equal(data.get('room').execution, undefined)

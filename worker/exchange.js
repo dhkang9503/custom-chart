@@ -21,19 +21,9 @@ const response = (data, status = 200) =>
     headers: { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' },
   })
 const denied = () => response({ error: 'denied' }, 403)
-function origin(base) {
-  const url = new URL(base)
-  if (
-    url.protocol !== 'https:' ||
-    url.username ||
-    url.password ||
-    url.pathname !== '/' ||
-    url.search ||
-    url.hash
-  )
-    throw Error('Origin required')
-  return url.origin
-}
+// Only the Worker VPC binding can reach this loopback service on the EC2 host.
+const apiOrigin = 'http://127.0.0.1:8789'
+const hasVpcBinding = (env) => typeof env.CHART_API?.fetch === 'function'
 const hmac = (secret) =>
   crypto.subtle.importKey('raw', utf.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, [
     'sign',
@@ -106,11 +96,8 @@ export async function exchange(request, env) {
   if (!hook && !command && !resources.has(resource)) return response({ error: 'unknown' }, 404)
   const size = Number(request.headers.get('Content-Length'))
   if (!size || size > (hook ? 16384 : command ? 4096 : 512)) return response({ error: 'size' }, 413)
-  if (
-    !token.test(env.EXCHANGE_ROOM_ID ?? '') ||
-    !(env.PROXY_SECRET?.length >= 32) ||
-    !env.EXCHANGE_API_ORIGIN
-  )
+  if (!hasVpcBinding(env)) return response({ error: 'unavailable' }, 503)
+  if (!token.test(env.EXCHANGE_ROOM_ID ?? '') || !(env.PROXY_SECRET?.length >= 32))
     return response({ error: 'disabled' }, 503)
   const room = env.ROOMS.get(env.ROOMS.idFromName(env.EXCHANGE_ROOM_ID))
   function internal(path, payload) {
@@ -144,29 +131,13 @@ export async function notify(storage, events) {
   })
 }
 
-export async function readExchange(storage, env, member, resource, send = fetch) {
+export async function readExchange(storage, env, member, resource) {
   const paired = async () => (await storage.get('room'))?.members.includes(member)
   if (!resources.has(resource) || !(await paired())) return denied()
-  const time = String(Math.floor(Date.now() / 1000))
-  const nonce = crypto.randomUUID().replaceAll('-', '')
   const path = '/v1/' + resource + '?symbol=BTCUSDT'
   try {
-    const bytes = await crypto.subtle.sign(
-      'HMAC',
-      await hmac(env.PROXY_SECRET),
-      message(time, nonce, 'GET', path),
-    )
-    const signature = Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join(
-      '',
-    )
-    const res = await send(origin(env.EXCHANGE_API_ORIGIN) + path, {
-      method: 'GET',
-      redirect: 'manual',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(5000),
-      headers: { 'X-Chart-Time': time, 'X-Chart-Nonce': nonce, 'X-Chart-Signature': signature },
-    })
-    if (!res.ok || !res.headers.get('Content-Type')?.includes('application/json')) throw Error()
+    const res = await signed(env, 'GET', path, '', 5000)
+    if (!res.ok) throw Error()
     const data = await res.json()
     if (data?.symbol !== 'BTCUSDT' || data.exchange !== 'gate') throw Error()
     if (
@@ -209,7 +180,7 @@ export async function readExchange(storage, env, member, resource, send = fetch)
 const tradingConfigured = (env) =>
   env.TRADE_SECRET?.length >= 32 && env.TRADE_SECRET !== env.PROXY_SECRET
 
-async function signed(env, method, path, body, send) {
+async function signed(env, method, path, body = '', timeout = 25000) {
   const time = String(Math.floor(Date.now() / 1000))
   const nonce = crypto.randomUUID().replaceAll('-', '')
   const bytes = await crypto.subtle.sign(
@@ -218,12 +189,12 @@ async function signed(env, method, path, body, send) {
     message(time, nonce, method, path, body),
   )
   const signature = Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join('')
-  const res = await send(origin(env.EXCHANGE_API_ORIGIN) + path, {
+  const res = await env.CHART_API.fetch(apiOrigin + path, {
     method,
     body: body || undefined,
     redirect: 'manual',
     cache: 'no-store',
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(timeout),
     headers: {
       'Content-Type': 'application/json',
       'X-Chart-Time': time,
@@ -231,7 +202,11 @@ async function signed(env, method, path, body, send) {
       'X-Chart-Signature': signature,
     },
   })
-  if (!res.headers.get('Content-Type')?.includes('application/json')) throw Error()
+  if (
+    (res.status >= 300 && res.status < 400) ||
+    !res.headers.get('Content-Type')?.includes('application/json')
+  )
+    throw Error()
   return res
 }
 
@@ -239,8 +214,9 @@ export function unchanged(a, b) {
   return a && b && JSON.stringify(orderPlan(a)) === JSON.stringify(orderPlan(b))
 }
 
-export async function tradeCommand(storage, env, member, resource, input, send = fetch) {
+export async function tradeCommand(storage, env, member, resource, input) {
   if (
+    !hasVpcBinding(env) ||
     !tradingConfigured(env) ||
     !['preview', 'execute', 'manage'].includes(resource) ||
     !input ||
@@ -296,7 +272,7 @@ export async function tradeCommand(storage, env, member, resource, input, send =
   if (args === null) return denied()
   if (!args) return response({ error: 'stale' }, 409)
   try {
-    const result = await signed(env, 'POST', '/v1/' + resource, JSON.stringify(args), send)
+    const result = await signed(env, 'POST', '/v1/' + resource, JSON.stringify(args))
     const data = await result.json()
     if (!(await storage.get('room'))?.members.includes(member)) return denied()
     if (!result.ok) return response({ error: data.error ?? 'uncertain' }, result.status)
@@ -323,10 +299,10 @@ export async function tradeCommand(storage, env, member, resource, input, send =
 
 // Mirror only the stage and chart levels. No balance, PnL, IDs or quantity is
 // copied to the shared document. EC2 handles cancellation even with no viewers.
-export async function syncExecution(storage, env, lock, send = fetch) {
+export async function syncExecution(storage, env, lock) {
   let data
   try {
-    const res = await signed(env, 'GET', '/v1/lifecycle?ticket=' + lock.ticket, '', send)
+    const res = await signed(env, 'GET', '/v1/lifecycle?ticket=' + lock.ticket)
     if (res.ok) data = await res.json()
   } catch {
     /* retain the lock on connectivity errors */

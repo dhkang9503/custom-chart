@@ -7,6 +7,12 @@
     "directory": "./dist",
     "binding": "ASSETS"
   },
+  "vpc_services": [
+    {
+      "binding": "CHART_API",
+      "service_id": "01a27f2c-32f0-7240-98c0-498963e718be"
+    }
+  ],
   "durable_objects": {
     "bindings": [{ "name": "ROOMS", "class_name": "DrawingRoom" }]
   },
