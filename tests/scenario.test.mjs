@@ -106,7 +106,8 @@ test('linked plans merge by id, cannot orphan active children or silently overwr
   const archive = { ...macro, archived: true }
   const merged = reconcile([macro], [macro, trade], [macro, second])
   assert.equal(merged.length, 3)
-  assert.ok(validPlans(merged))
+  assert.equal(validPlans(merged), false)
+  assert.ok(validPlans(merged, true))
   assert.ok(validPlans([{ ...trade, parent: '' }]))
   assert.ok(validPlans([archive, { ...trade, stage: '폐기' }]))
   assert.equal(reconcile([trade], [{ ...trade, tp: 75 }], [{ ...trade, stage: '진입' }]), undefined)

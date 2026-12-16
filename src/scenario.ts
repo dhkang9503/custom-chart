@@ -1,5 +1,7 @@
 import {
   anchorRanges,
+  pair,
+  type Drawing,
   DAY,
   HOUR,
   periods,
@@ -170,8 +172,9 @@ export function problem(p: Plan): string {
   if (p.deadline !== undefined && !timestamp(p.deadline)) return '폐기 기한을 확인해 주세요.'
   return ''
 }
-export function validPlans(list: unknown): list is Plan[] {
+export function validPlans(list: unknown, allowLegacy = false): list is Plan[] {
   if (!Array.isArray(list) || list.length > 250 || list.some((p) => problem(p))) return false
+  if (!allowLegacy && list.filter((p) => p.kind === 'trade' && !closed(p)).length > 1) return false
   const parents = new Map<string, Macro>(
     list.filter((p) => p.kind === 'macro').map((p) => [p.id, p]),
   )
@@ -217,4 +220,24 @@ export function planView(p: Plan, now: number, last?: number): View {
     max = Math.max(...levels)
   const distance = Math.max(max - min, max * 0.035, 1)
   return { span, center, scale: { mid: (max + min) / 2 - distance * 0.05, range: distance * 1.55 } }
+}
+
+// Opt-in shortcut for the two existing Fibonacci drawings. Use the widest
+// rising leg and then the lowest subsequent falling leg endpoint on each pane.
+export function drawingFractal(drawings: Drawing[]): Fractal | undefined {
+  const anchors = pair((side) => {
+    const fibs = drawings
+      .filter((d) => d.side === side && d.tool === 'fib' && !d.projected)
+      .map((d) => d.points.slice().sort((a, b) => a.t - b.t))
+    const rise = fibs
+      .filter(([a, b]) => b.p > a.p)
+      .sort(([a, b], [x, y]) => y.p - x.p - (b.p - a.p))[0]
+    if (!rise) return []
+    const low = fibs
+      .filter(([a, b]) => b.t > rise[1].t && b.p < a.p && b.p < rise[1].p)
+      .map((v) => v[1])
+      .sort((a, b) => a.p - b.p)[0]
+    return low ? [...rise, low] : []
+  })
+  if (validMap({ anchors })) return { anchors }
 }

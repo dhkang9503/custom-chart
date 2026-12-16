@@ -1,0 +1,190 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { checkTrade, applyResult, syncRecords, MINUTE as M, nextCheck } from '../src/watch.ts'
+import { validPlans, drawingFractal } from '../src/scenario.ts'
+import { DrawingRoom } from '../worker/index.js'
+const start = Date.UTC(2026, 8, 1)
+const short = {
+  kind: 'trade',
+  id: 't',
+  parent: '',
+  title: '반등',
+  reason: '처음',
+  created: start,
+  updated: start,
+  low: 100,
+  high: 110,
+  side: 'SHORT',
+  tp: 85,
+  sl: 115,
+  risk: 3,
+  period: '4H',
+  stage: '대기',
+  review: '',
+  cancel: 80,
+  trigger: '이하',
+}
+const rec = (t = short, time = start) => syncRecords([], [t], [], time)[0]
+const bar = (at, lo = 86, hi = 98) => [at, 92, hi, lo, 90, 1, at + M - 1]
+const ticks = (at, values) => values.map((p, i) => ({ p, T: at + i, a: i + 1 }))
+
+test('first partial minute excludes prices before registration, later wick archives exactly once', async () => {
+  const at = start + 20500
+  const r = await checkTrade(short, rec(short, at), start + M + 4000, async (url) => {
+    assert.ok(url.includes('startTime=' + at))
+    return ticks(at, [92, 88, 93, 80, 100])
+  })
+  assert.deepEqual([r.min, r.max, r.exit, r.ended], [80, 93, 80, at + 3])
+  const plans = applyResult([short], r)
+  assert.equal(plans[0].stage, '폐기')
+  assert.equal(r.original.stage, '대기')
+  assert.equal(r.cause, '폐기선 도달')
+  assert.deepEqual(plans, applyResult(plans, r))
+  assert.ok(validPlans([...plans, { ...short, id: 'new' }]))
+})
+test('normal minute cancellation replays actual prices and does not use the closing price', async () => {
+  const r = await checkTrade(short, rec(), start + M + 4000, async (url) =>
+    url.startsWith('klines') ? [bar(start, 78)] : ticks(start, [88, 79, 78, 90]),
+  )
+  assert.equal(r.exit, 79)
+  assert.equal(r.min, 79)
+  assert.equal(r.ended, start + 1)
+})
+test('entry before cancellation, both touches within one OHLC, and manual fills prevent auto-discard', async () => {
+  for (const first of [bar(start, 92 - 5, 100), bar(start, 78, 109)]) {
+    const t = { ...short, deadline: start + 2 * M }
+    const r = await checkTrade(t, rec(t), start + 2 * M + 4000, async () => [
+      first,
+      bar(start + M, 77),
+    ])
+    assert.equal(r.touched, start)
+    assert.equal(r.ended, undefined)
+    assert.equal(r.min, 77)
+  }
+  for (const stage of ['부분체결', '진입']) {
+    const t = { ...short, stage }
+    const r = await checkTrade(t, rec(t), start + M + 4000, async () => [bar(start, 75)])
+    assert.equal(r.ended, undefined)
+    assert.equal(r.min, 75)
+  }
+})
+test('deadline excludes subsequent ticks, notes retain the immutable original and cursor', async () => {
+  const t = { ...short, cancel: undefined, deadline: start + 9000 }
+  const [r] = syncRecords([t], [{ ...t, reason: 'new' }], [rec(t)], start + 1000)
+  assert.equal(r.original.reason, '처음')
+  assert.equal(r.cursor, start)
+  assert.ok(nextCheck(t, r, start) > t.deadline)
+  const q = await checkTrade(t, r, start + 13000, async () => [
+    { a: 1, T: start + 1, p: 90 },
+    { a: 2, T: t.deadline, p: 104 },
+  ])
+  assert.equal(q.ended, t.deadline)
+  assert.equal(q.cause, '기한 만료')
+  assert.equal(q.max, 90)
+})
+test('a gap, invalid rows or HTTP error leave the last cursor intact for replay', async () => {
+  for (const rows of [[], [bar(start + M)], [bar(start), bar(start + 2 * M)], [bar(start, 0)]]) {
+    const r = await checkTrade(short, rec(), start + 3 * M + 4000, async () => rows)
+    assert.ok(r.failure)
+    assert.equal(r.cursor, start)
+    assert.equal(r.ended, undefined)
+  }
+  const e = await checkTrade(short, rec(), start + M + 4000, async () => {
+    throw Error('HTTP 429')
+  })
+  assert.equal(e.failure, 'HTTP 429')
+  const ok = await checkTrade(short, e, start + M + 4000, async () => [bar(start)])
+  assert.equal(ok.failure, undefined)
+  assert.equal(ok.cursor, start + M)
+})
+test('trade pagination resumes by inclusive ID without skipping identical timestamps', async () => {
+  const t = { ...short, side: 'LONG', trigger: '이상', cancel: 130, sl: 90, tp: 126 }
+  let page = 0
+  const get = async (url) => {
+    if (page) assert.ok(url.includes('fromId=' + (page * 1000 + 1)))
+    const base = page++ * 1000
+    return Array.from({ length: 1000 }, (_, i) => ({
+      a: base + i + 1,
+      T: start + 777,
+      p: page === 5 ? 130 : 120,
+    }))
+  }
+  let r = await checkTrade(t, rec(t, start + 1), start + M + 4000, get)
+  assert.equal(r.nextId, 4001)
+  r = await checkTrade(t, r, start + M + 9000, get)
+  assert.equal(r.exit, 130)
+  assert.equal(r.ended, start + 777)
+})
+test('two cycles can use their drawn rising leg and later low, excluding projected copies', () => {
+  const f = (side, p, q, t = 1, projected = false) => ({
+    side,
+    tool: 'fib',
+    points: [
+      { t, p },
+      { t: t + 1, p: q },
+    ],
+    projected,
+  })
+  const a = drawingFractal(
+    [0, 1].flatMap((side) => [
+      f(side, 10, 150),
+      f(side, 100, 65, 3),
+      f(side, 80, 44, 6),
+      f(side, 180, 20, 8, true),
+    ]),
+  )
+  assert.deepEqual(
+    a.anchors[0].map((p) => p.p),
+    [10, 150, 44],
+  )
+  assert.equal(drawingFractal([]), undefined)
+})
+test('room alarm persists automatic closure with no clients and ignores stale saves', async (t) => {
+  let data,
+    alarm,
+    now = start
+  const tx = {
+    get: async () => structuredClone(data),
+    put: async (_, r) => {
+      data = structuredClone(r)
+    },
+    getAlarm: async () => alarm,
+    setAlarm: async (at) => {
+      alarm = at
+    },
+    deleteAlarm: async () => {
+      alarm = null
+    },
+  }
+  const server = new DrawingRoom({ storage: { ...tx, transaction: (cb) => cb(tx) } })
+  const send = (action, fields = {}) =>
+    server.fetch(
+      new Request('https://test/', {
+        method: 'POST',
+        body: JSON.stringify({ key: 'a'.repeat(32), action, ...fields }),
+      }),
+    )
+  t.mock.method(Date, 'now', () => now)
+  await send('create')
+  const drawing = { id: 'one', side: 1, points: [{ p: 100, t: start }], tool: 'horizontal' }
+  const payload = { revision: 1, drawings: [drawing], plans: [short] }
+  assert.equal(
+    (await send('save', { ...payload, plans: [short, { ...short, id: '2' }] })).status,
+    400,
+  )
+  await send('save', payload)
+  assert.equal(data.revision, 2)
+  now = alarm
+  assert.equal(now, start + M + 3500)
+  t.mock.method(globalThis, 'fetch', async (url) =>
+    Response.json(url.includes('aggTrades') ? ticks(start, [89, 79]) : [bar(start, 79)]),
+  )
+  await server.alarm()
+  await server.alarm()
+  assert.equal(data.revision, 3)
+  assert.equal(data.plans[0].stage, '폐기')
+  assert.equal(data.records[0].exit, 79)
+  assert.equal((await send('save', { ...payload, revision: 2 })).status, 409)
+  assert.deepEqual(data.drawings, [drawing])
+  assert.equal((await (await send('read')).json()).records[0].original.reason, short.reason)
+})

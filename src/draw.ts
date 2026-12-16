@@ -1,4 +1,4 @@
-import type { Plan } from './scenario.ts'
+import {metrics,type Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import {
   anchorNames,
@@ -275,9 +275,9 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[]) {
   const { w, h } = co
   const tags: { label: string; y: number; tint: string }[] = []
   const purple = '#c0a1ff',
-    gold = '#ffca63',
-    gray = '#bbc7d9'
-  function guide(p: number, label: string, tint: string, dash: number[] = []) {
+    gold = '#ffb455',
+    gray = '#b891ff'
+  function guide(p: number, label: string, tint: string, dash: number[] = [5,4]) {
     const y = co.y(p)
     if (y < 0 || y > h) return
     line(ctx, { x: 0, y }, { x: w, y }, tint + 'c2', 1.35, dash)
@@ -311,21 +311,18 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[]) {
       path(p.path)
       continue
     }
-    const y = co.y(p.high),
-      end = co.y(p.low)
-    ctx.fillStyle = gold + '26'
-    ctx.fillRect(0, y, w, Math.max(2, end - y))
-    for (const at of [y, end]) line(ctx, { x: 0, y: at }, { x: w, y: at }, gold + 'a8', 1)
-    if (y <= h && end >= 0)
-      tags.push({
-        label:
-          (p.side === 'LONG' ? '롱' : '숏') +
-          ' ' +
-          price(p.low, Number.isInteger(p.low) ? 0 : 1) +
-          (p.high === p.low ? '' : '–' + price(p.high, Number.isInteger(p.high) ? 0 : 1)),
-        y: clamp((y + end) / 2, 0, h),
-        tint: gold,
-      })
+    const side=p.side==='LONG'?'롱':'숏'
+    if(p.stage!=='진입'){
+      const y=co.y(p.high),end=co.y(p.low)
+      ctx.fillStyle=gold+'18'
+      ctx.fillRect(0,y,w,Math.max(2,end-y))
+      if(p.low===p.high)guide(p.low,side+' 매집',gold)
+      else {
+        guide(p.high,side+' 상단',gold)
+        guide(p.low,side+' 하단',gold)
+      }
+    }
+    guide(metrics(p).entry,p.stage==='진입'?side+' 예상 평단':'예상 평단','#edf3ff',[3,4])
     guide(p.tp, '익절', up)
     guide(p.sl, '손절', down)
     if (p.stage === '대기' || p.stage === '폐기') {
@@ -348,10 +345,11 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[]) {
     const size = Math.min(w - 6, Math.ceil(ctx.measureText(label).width) + 18)
     const at = clamp(y, last + 21, h - 11 - (visible.length - i - 1) * 21)
     last = at
-    if (Math.abs(y - at) > 2) line(ctx, { x: size + 3, y: at }, { x: size + 13, y }, tint + 'b0')
-    chip(ctx, label, 3 + size / 2, at, '#0e1726f5', tint, size)
+    const right=w-4
+    if (Math.abs(y - at) > 2) line(ctx, { x:right-size, y: at }, { x:right-size-12, y }, tint + 'b0')
+    chip(ctx, label, right-size/2, at, '#0e1726d6', tint, size)
     ctx.fillStyle = tint
-    ctx.fillRect(3, at - 7, 2, 14)
+    ctx.fillRect(right-2, at - 7, 2, 14)
   }
 }
 

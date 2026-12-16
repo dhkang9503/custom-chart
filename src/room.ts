@@ -1,8 +1,15 @@
+import type { Observation } from './watch.ts'
 import { validPlans, type Plan } from './scenario.ts'
 import { type Drawing, type View, DAY, SPLIT, START, PAST_END } from './model.ts'
 
 export type Member = { room: string; key: string }
-export type Snapshot = { revision: number; count: number; drawings: Drawing[]; plans?: Plan[] }
+export type Snapshot = {
+  revision: number
+  count: number
+  records?: Observation[]
+  drawings: Drawing[]
+  plans?: Plan[]
+}
 const memberKey = 'fractal.member.v1'
 const activeKey = 'fractal.sharing.v1'
 export function cacheKey(member: Member) {
@@ -72,7 +79,7 @@ export async function requestRoom(
   if (
     !Number.isSafeInteger(snap.revision) ||
     !snap.count ||
-    (snap.plans !== undefined && !validPlans(snap.plans)) ||
+    (snap.plans !== undefined && !validPlans(snap.plans, true)) ||
     (action !== 'read' && !Array.isArray(snap.drawings))
   )
     throw Error('공유 서버 응답 오류')
@@ -137,4 +144,23 @@ export function reconcile<T extends { id: string }>(
     else merged.delete(id)
   }
   return Array.from(merged.values())
+}
+
+export async function probeMonitor() {
+  const member = getMember()
+  if (!member) return '공유 차트 연결을 확인해 주세요.'
+  try {
+    const res = await fetch('/api/drawing-room', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...member, action: 'probe' }),
+      signal: AbortSignal.timeout(20000),
+    })
+    const value = await res.json()
+    return value.ok
+      ? '서버에서 바이낸스 1분봉과 체결 내역 수신 확인'
+      : '서버 시세 확인 실패 · ' + (value.error ?? '데이터 누락')
+  } catch {
+    return '서버 시세 확인 실패 · 네트워크 오류'
+  }
 }

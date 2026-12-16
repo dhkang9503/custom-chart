@@ -189,13 +189,13 @@ header .plan-open b {
   margin-bottom: 0;
 }
 .sc-legend span:nth-child(3)::before {
-  border-bottom: 2px solid #21c5a1;
+  border-bottom: 2px dashed #21c5a1;
 }
 .sc-legend span:nth-child(4)::before {
-  border-bottom: 2px solid #f46477;
+  border-bottom: 2px dashed #f46477;
 }
 .sc-legend span:nth-child(5)::before {
-  border-color: var(--dim);
+  border-color: var(--violet);
 }
 .sc-card,
 .sc-summary,
@@ -608,4 +608,60 @@ header .plan-open b {
   .sc-picker .confirm-point {
     padding: 0 4px;
   }
+}
+
+.sc-check {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin-top: 10px;
+}
+.sc-check button {
+  color: #cdbbff;
+  font-size: 11px;
+  white-space: nowrap;
+  padding: 0 3px;
+}
+.sc-watch {
+  background: #0e1520;
+  border: 1px solid #273449;
+  border-radius: 9px;
+  margin-top: 9px;
+  padding: 9px 11px;
+  line-height: 1.65;
+  font-size: 12px;
+}
+.sc-watch b {
+  color: #59dcc0;
+}
+.sc-watch strong {
+  color: #ffbf66;
+}
+.sc-watch small {
+  display: block;
+  font-variant-numeric: tabular-nums;
+}
+.sc-watch summary {
+  color: #c9b6ff;
+  cursor: pointer;
+}
+.sc-watch details {
+  margin-top: 5px;
+}
+.sc-facts {
+  flex-wrap: wrap;
+}
+
+.sc-result {
+  width: 100%;
+  border-radius: 9px;
+  padding: 8px;
+  background: #2a243e;
+  color: #dac6ff;
+  font-size: 11px;
+  justify-content: space-between;
+}
+.sc-result svg {
+  width: 14px;
 }

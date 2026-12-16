@@ -1,5 +1,14 @@
 import { onRequest } from '../functions/api/workspace.js'
 import { validDrawings } from './validation.js'
+import {
+  activeTrade,
+  applyResult,
+  checkTrade,
+  getMarket,
+  nextCheck,
+  syncRecords,
+  MINUTE,
+} from '../src/watch.ts'
 import { validPlans } from '../src/scenario.ts'
 
 const token = /^[a-f0-9]{32}$/
@@ -52,9 +61,71 @@ export class DrawingRoom {
   constructor(ctx) {
     this.storage = ctx.storage
   }
+  async alarm() {
+    const snapshot = await this.storage.get('room')
+    const trade = activeTrade(snapshot?.plans ?? [])
+    if (!trade) return
+    const prior = snapshot.records?.find((r) => r.id === trade.id)
+    if (!prior) return
+    const result = await checkTrade(trade, prior, Date.now())
+    // Never let a late market response revive a closed trade or roll back
+    // drawings from either client. Re-read inside the write transaction.
+    await this.storage.transaction(async (tx) => {
+      const room = await tx.get('room')
+      const current = activeTrade(room?.plans ?? [])
+      if (!current) return
+      const record = room.records?.find((r) => r.id === current.id)
+      if (!record) return
+      if (
+        JSON.stringify(current) !== JSON.stringify(trade) ||
+        JSON.stringify(record) !== JSON.stringify(prior)
+      ) {
+        await tx.setAlarm(nextCheck(current, record, Date.now()))
+        return
+      }
+      room.records = room.records.map((r) => (r.id === result.id ? result : r))
+      const plans = applyResult(room.plans, result)
+      if (plans !== room.plans) {
+        room.plans = plans
+        room.revision++
+      } else await tx.setAlarm(nextCheck(current, result, Date.now()))
+      await tx.put('room', room)
+    })
+  }
+
   async fetch(request) {
     const { action, key, ticket, revision, drawings, plans } = await request.json()
     const member = await digest(key)
+    if (action === 'probe') {
+      const room = await this.storage.get('room')
+      if (!room?.members.includes(member)) return denied()
+      const end = Math.floor((Date.now() - 3500) / MINUTE) * MINUTE
+      try {
+        const bars = await getMarket(
+          'klines?symbol=BTCUSDT&interval=1m&startTime=' +
+            (end - MINUTE) +
+            '&endTime=' +
+            (end - 1) +
+            '&limit=1',
+        )
+        const ticks = await getMarket(
+          'aggTrades?symbol=BTCUSDT&startTime=' +
+            (end - 3000) +
+            '&endTime=' +
+            (end - 1) +
+            '&limit=1',
+        )
+        return reply({
+          ok: bars[0]?.[0] === end - MINUTE && ticks[0]?.T >= end - 3000 && ticks[0]?.T < end,
+          end,
+        })
+      } catch (e) {
+        return reply({
+          ok: false,
+          error: /^HTTP \d+$/.test(e.message) ? e.message : '시세 응답 없음',
+        })
+      }
+    }
     const invite = typeof ticket === 'string' && token.test(ticket) ? await digest(ticket) : null
     if (
       action === 'save' &&
@@ -76,6 +147,14 @@ export class DrawingRoom {
           {
             revision: r.revision,
             count: r.members.length,
+            ...(r.records?.length
+              ? {
+                  records:
+                    revision === r.revision && action === 'read'
+                      ? r.records.filter((v) => !v.ended)
+                      : r.records,
+                }
+              : {}),
             ...(revision === r.revision && action === 'read'
               ? {}
               : { drawings: r.drawings, plans: r.plans }),
@@ -92,6 +171,12 @@ export class DrawingRoom {
         return snapshot()
       }
       if (!r.members.includes(member)) return denied()
+      // Adopt already-saved plans when upgrading an existing pair.
+      if (!r.records && r.plans?.some((p) => p.kind === 'trade') && validPlans(r.plans)) {
+        r.records = syncRecords(r.plans, r.plans, [], now)
+        if (activeTrade(r.plans)) await tx.setAlarm(now + 1000)
+        await tx.put('room', r)
+      }
       switch (action) {
         case 'read':
         case 'join':
@@ -112,7 +197,22 @@ export class DrawingRoom {
           r.revision++
           r.drawings = drawings
           // Older tabs saving only drawings must leave all plans intact.
-          if (plans !== undefined) r.plans = plans
+          if (plans !== undefined) {
+            const prev = activeTrade(r.plans ?? [])
+            const trade = activeTrade(plans)
+            r.records = syncRecords(r.plans ?? [], plans, r.records ?? [], now)
+            if (trade) {
+              const record = r.records.find((v) => v.id === trade.id)
+              if (
+                !prev ||
+                JSON.stringify(trade) !== JSON.stringify(prev) ||
+                !(await tx.getAlarm())
+              ) {
+                await tx.setAlarm(nextCheck(trade, record, now))
+              }
+            } else if (prev) await tx.deleteAlarm()
+            r.plans = plans
+          }
           break
         default:
           return reply({ error: 'action' }, 400)

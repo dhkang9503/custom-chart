@@ -1,3 +1,5 @@
+import { activeTrade, isLive, type Observation } from './watch.ts'
+import { probeMonitor } from './room.ts'
 import { useLayoutEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
@@ -17,10 +19,19 @@ import {
   Waypoints,
   X,
 } from 'lucide-react'
-import { activeAnchors, anchorNames, periods, price, type Point, type Period } from './model.ts'
+import {
+  activeAnchors,
+  anchorNames,
+  periods,
+  price,
+  type Drawing,
+  type Point,
+  type Period,
+} from './model.ts'
 import {
   closed,
   expired,
+  drawingFractal,
   kst,
   metrics,
   parsePrice,
@@ -41,6 +52,8 @@ export type PickTask = {
 }
 type Props = {
   plans: Plan[]
+  records: Observation[]
+  drawings: Drawing[]
   hidden: string[]
   muted: boolean
   visible: (hidden: string[], muted: boolean) => void
@@ -113,6 +126,7 @@ function EditorForm({
   const { original: o, kind } = editor
   const m = o?.kind === 'macro' ? o : undefined
   const t = o?.kind === 'trade' ? o : undefined
+  const fromFibs = kind === 'macro' ? drawingFractal(ctx.drawings) : undefined
   const macro = kind === 'macro'
   const [fields, set] = useState({
     title: o?.title ?? '',
@@ -240,7 +254,8 @@ function EditorForm({
       report(issue)
       return
     }
-    report(commit({ ...plan, updated: Date.now() }))
+    const now = Date.now()
+    report(commit({ ...plan, created: o?.created ?? now, updated: now }))
   }
   const parents = ctx.plans.filter(
     (p): p is Macro => p.kind === 'macro' && (!p.archived || p.id === fields.parent),
@@ -304,9 +319,19 @@ function EditorForm({
                   </button>
                 )}
               </div>
+              {fromFibs && (
+                <button type="button" className="sc-map" onClick={() => attach(fromFibs)}>
+                  피보나치 작도에서 ABC 담기
+                </button>
+              )}
               {fractal ? (
                 <p>
-                  {mapDescription(fractal)}
+                  과거 ·{' '}
+                  {activeAnchors(fractal.anchors, fractal.anchorRange)[0]
+                    .map((v) => money(v.p))
+                    .join(' → ')}
+                  <br />
+                  현재 · {mapDescription(fractal)}
                   <br />두 사이클의 기준점이 시나리오에 저장돼요.
                 </p>
               ) : (
@@ -427,8 +452,9 @@ function EditorForm({
                 <input type="datetime-local" {...bind('deadline')} />
               </label>
               <p>
-                한 번이라도 체결되면 폐기 조건은 적용하지 않아요. 거래소 주문과 상태 변경은 직접
-                관리해요.
+                바이낸스 선물 1분봉 기준이에요. 미체결 상태에서 먼저 닿은 가격이나 기한으로 자동
+                폐기해요. 매집 구간에 먼저 닿으면 체결 확인을 기다려요. 거래소 예약 주문은 직접
+                취소해야 해요.
               </p>
             </div>
           </>
@@ -502,6 +528,11 @@ function EditorForm({
 
 export default function ScenarioPanel(ctx: Props) {
   const { plans, hidden, muted, visible, focus } = ctx
+  const live = activeTrade(plans)
+  const latestAuto = ctx.records
+    .filter((v) => v.ended && v.cause && v.cause !== '수동 종료')
+    .sort((a, b) => b.ended! - a.ended!)[0]
+  const [probe, setProbe] = useState('')
   const dialog = useRef<HTMLDialogElement>(null)
   const [editor, edit] = useState<Editor>()
   const [archive, showArchive] = useState(false)
@@ -536,12 +567,15 @@ export default function ScenarioPanel(ctx: Props) {
     ) {
       return '전체 시나리오를 복원하거나 연결을 변경해 주세요.'
     }
+    if (!remove && isLive(p) && plans.some((v) => isLive(v) && v.id !== p.id))
+      return '이미 진행 중인 단기가 있어요. 먼저 종료해 주세요.'
     const next = remove
       ? plans.filter((v) => v.id !== p.id)
       : found
         ? plans.map((v) => (v.id === p.id ? p : v))
         : [...plans, p]
-    if (!validPlans(next)) return '연결된 전체 시나리오와 저장 용량을 확인해 주세요.'
+    if (!validPlans(next, next.filter(isLive).length < plans.filter(isLive).length))
+      return '연결된 전체 시나리오와 저장 용량을 확인해 주세요.'
     ctx.save(next)
     if (editor && !remove) showArchive(closed(p))
     open()
@@ -578,6 +612,8 @@ export default function ScenarioPanel(ctx: Props) {
     )
   }
   function trade(t: Trade) {
+    const r = ctx.records.find((v) => v.id === t.id)
+    const held = t.stage === '대기' && r?.touched
     const parent = plans.find((m) => m.id === t.parent)
     return (
       <article className="sc-card sc-trade" key={t.id}>
@@ -614,13 +650,78 @@ export default function ScenarioPanel(ctx: Props) {
           </div>
         </div>
         <div className="sc-facts">
+          <span>예상 평단 {money(metrics(t).entry)}</span>
           <span>리스크 {t.risk}%</span>
           <span>예상 손익비 1 : {metrics(t).ratio.toFixed(2)}</span>
         </div>
         {(t.stage === '대기' || t.stage === '폐기') && (
           <p className={expired(t) ? 'sc-warn' : ''}>
-            {expired(t) ? '기한 경과 · 주문 확인' : '미체결 폐기'} · {exitRule(t)}
+            {expired(t) ? '기한 경과' : '미체결 폐기'} · {exitRule(t)}
           </p>
+        )}
+        {r && (
+          <div className="sc-watch">
+            {held ? (
+              <strong>매집 구간 도달 · 체결 확인 필요</strong>
+            ) : (
+              !archive && (
+                <b>
+                  {t.stage === '대기' ? (ctx.shared ? '서버 감시' : '기기 감시') : '자동 폐기 해제'}
+                </b>
+              )
+            )}
+            {held && (
+              <p>자동 폐기 보류 중이에요. 실제 체결 여부를 확인하고 아래에서 상태를 바꿔 주세요.</p>
+            )}
+            {!archive && r.failure && (
+              <p className="sc-warn">시세 확인 지연 · {r.failure} · 누락 구간 재시도 중</p>
+            )}
+            {r.cause && (
+              <p className="sc-warn">
+                {r.cause}
+                {r.exit !== undefined
+                  ? ' · ' +
+                    (r.cause === '폐기선 도달' ? '도달가 ' : '마지막 관측가 ') +
+                    money(r.exit)
+                  : ''}
+              </p>
+            )}
+            {archive && r.cause && r.cause !== '수동 종료' && (
+              <p>거래소 주문은 별도로 확인해 주세요.</p>
+            )}
+            <small>
+              등록 {stamp(r.start)} ·{' '}
+              {r.ended
+                ? '종료 ' + stamp(r.ended)
+                : r.last
+                  ? '확인 ' + stamp(r.cursor)
+                  : '첫 확인 대기'}{' '}
+              KST
+            </small>
+            {r.min !== undefined && r.max !== undefined && (
+              <small>
+                관측 저가 {money(r.min)} · 고가 {money(r.max)}
+              </small>
+            )}
+            {archive && (
+              <details>
+                <summary>최초 계획</summary>
+                <p>
+                  {r.original.title} · {r.original.side} · {r.original.period}
+                  <br />
+                  매집 {money(r.original.low)}–{money(r.original.high)} · 평단{' '}
+                  {money(metrics(r.original).entry)}
+                  <br />
+                  익절 {money(r.original.tp)} · 손절 {money(r.original.sl)} · 1 :{' '}
+                  {metrics(r.original).ratio.toFixed(2)}
+                  <br />
+                  리스크 {r.original.risk}% · 폐기 {exitRule(r.original)}
+                  <br />
+                  {r.original.reason}
+                </p>
+              </details>
+            )}
+          </div>
         )}
         {t.reason && <p>근거 · {t.reason}</p>}
         {t.review && <p>복기 · {t.review}</p>}
@@ -642,7 +743,7 @@ export default function ScenarioPanel(ctx: Props) {
               <option key={stage}>{stage}</option>
             ))}
           </select>
-          {archive && <small>{stamp(t.updated)}</small>}
+          {archive && !r && <small>{stamp(t.updated)}</small>}
           <button onClick={() => focus(t)}>
             <Crosshair />
             차트 보기
@@ -680,7 +781,7 @@ export default function ScenarioPanel(ctx: Props) {
             </button>
           )}
           <div className="sc-tail">
-            {!archive && (
+            {!archive && !live && (
               <button onClick={() => open({ kind: 'trade', parent: m.id })}>
                 <Plus />
                 단기 추가
@@ -784,6 +885,14 @@ export default function ScenarioPanel(ctx: Props) {
                   <small>폐기 제외 · 수동 기록 기준</small>
                 </div>
               )}
+              {!archive && !live && latestAuto && (
+                <button className="sc-result" onClick={() => showArchive(true)}>
+                  <span>
+                    최근 자동 폐기 · {latestAuto.cause} · {stamp(latestAuto.ended!)} KST
+                  </span>
+                  <ChevronRight />
+                </button>
+              )}
               {!view.length && (
                 <div className="sc-empty">
                   <div>
@@ -795,7 +904,8 @@ export default function ScenarioPanel(ctx: Props) {
                   ) : (
                     <p>
                       전체 시나리오에 예상 경로와 근거를 남기고
-                      <br />그 안에 여러 단기 매매를 연결해 보세요.
+                      <br />
+                      지금 유효한 단기 계획 하나를 연결해 보세요.
                     </p>
                   )}
                   {!archive && (
@@ -809,12 +919,38 @@ export default function ScenarioPanel(ctx: Props) {
                   )}
                 </div>
               )}
+              {!archive && plans.filter(isLive).length > 1 && (
+                <p className="sc-warn">
+                  기존 단기가 여러 개라 감시를 보류했어요. 하나만 남기고 나머지는 종료해 주세요.
+                </p>
+              )}
               {macros.map(macro)}
               {trades.filter((t) => !macros.some((m) => m.id === t.parent)).map(trade)}
               {!!trades.length && (
                 <p className="sc-tip">
-                  진행 상태는 직접 변경해요. 거래소에 주문을 전송하거나 취소하지 않아요.
+                  미체결 폐기만 자동으로 기록해요. 체결·익절·손절은 직접 변경해요. 거래소 주문은
+                  취소되지 않아요.
                 </p>
+              )}
+              {!archive && (
+                <div className="sc-check">
+                  {ctx.shared ? (
+                    <>
+                      <button
+                        disabled={probe === '확인 중'}
+                        onClick={async () => {
+                          setProbe('확인 중')
+                          setProbe(await probeMonitor())
+                        }}
+                      >
+                        서버 시세 점검
+                      </button>
+                      <small>{probe || '앱을 닫아도 1분 단위로 확인해요.'}</small>
+                    </>
+                  ) : (
+                    <small>개인 차트는 다시 열면 누락된 구간을 확인해요.</small>
+                  )}
+                </div>
               )}
             </div>
             <div className="sc-bottom">
@@ -828,10 +964,17 @@ export default function ScenarioPanel(ctx: Props) {
                   <Route />
                   전체 추가
                 </button>
-                <button className="sc-primary" onClick={() => open({ kind: 'trade' })}>
-                  <MapPin />
-                  단기 추가
-                </button>
+                {live ? (
+                  <button className="sc-primary" onClick={() => focus(live)}>
+                    <Crosshair />
+                    진행 단기 보기
+                  </button>
+                ) : (
+                  <button className="sc-primary" onClick={() => open({ kind: 'trade' })}>
+                    <MapPin />
+                    단기 추가
+                  </button>
+                )}
               </div>
             </div>
           </>

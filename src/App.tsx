@@ -1,3 +1,4 @@
+import { syncRecords } from './watch.ts'
 import ScenarioPanel, { type PickTask } from './ScenarioPanel.tsx'
 import { closed, planView, type Plan } from './scenario.ts'
 import { FibResearch } from './FibResearch.tsx'
@@ -113,7 +114,7 @@ type Setup = { mode: 'sync' | 'map'; points: Anchors; count: number; fixed: numb
 const keyList = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
 
 export default function App() {
-  const { doc, setDoc, status, conflict, choose, count, epoch } = useWorkspace()
+  const { doc, setDoc, status, conflict, choose, count, epoch, records } = useWorkspace()
   const { period, mode, drawings, anchors, magnet } = doc
   const [reload, setReload] = useState(0)
   const feed = useMarket(reload)
@@ -1039,10 +1040,17 @@ export default function App() {
           conflict={conflict}
           period={period}
           plans={plans}
+          records={records}
+          drawings={drawings}
           hidden={doc.hiddenPlans ?? []}
           muted={!!doc.hidePlans}
           visible={(hiddenPlans, hidePlans) => patch({ hiddenPlans, hidePlans })}
-          save={(plans) => patch({ plans })}
+          save={(next) =>
+            patch({
+              plans: next,
+              ...(shared ? {} : { records: syncRecords(plans, next, records, Date.now()) }),
+            })
+          }
           focus={focusPlan}
           fractal={
             transform(anchors, 0, 'map') ? { anchors, anchorRange: doc.anchorRange } : undefined

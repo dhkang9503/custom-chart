@@ -1,3 +1,11 @@
+import {
+  activeTrade,
+  applyResult,
+  checkTrade,
+  nextCheck,
+  syncRecords,
+  type Observation,
+} from './watch.ts'
 import { validPlans, type Plan } from './scenario.ts'
 import {
   cacheKey,
@@ -34,6 +42,7 @@ export type Workspace = {
   anchors: Anchors
   anchorRange?: AnchorRange
   drawings: Drawing[]
+  records?: Observation[]
   plans?: Plan[]
   hiddenPlans?: string[]
   hidePlans?: boolean
@@ -69,7 +78,7 @@ export function validate(value: unknown): value is Workspace {
   return (
     Object.hasOwn(periods, doc.period) &&
     ['sync', 'map', 'free'].includes(doc.mode) &&
-    (doc.plans === undefined || validPlans(doc.plans)) &&
+    (doc.plans === undefined || validPlans(doc.plans, true)) &&
     Array.isArray(doc.drawings) &&
     doc.drawings.every(
       (d) =>
@@ -243,7 +252,50 @@ function usePersonalWorkspace() {
     const timer = setTimeout(push, 900)
     return () => clearTimeout(timer)
   }, [doc])
-  return { doc, setDoc, status, conflict, choose: readCloud, epoch: 0, count: 0 }
+  // Private workspaces stay private. Replay from their own last successful
+  // cursor on reopen. Only paired rooms run when all browsers are closed.
+  useEffect(() => {
+    const plans = doc.plans ?? []
+    const trade = activeTrade(plans)
+    if (!trade || !validPlans(plans)) return
+    const records = doc.records ?? []
+    const r = records.find((q) => q.id === trade.id)
+    if (!r) {
+      setDoc((prev) => ({ ...prev, records: syncRecords(plans, plans, records, Date.now()) }))
+      return
+    }
+    let stopped = false
+    const timer = setTimeout(
+      async () => {
+        const next = await checkTrade(trade, r, Date.now())
+        if (stopped) return
+        setDoc((prev) =>
+          prev.plans !== plans || prev.records !== records
+            ? prev
+            : {
+                ...prev,
+                plans: applyResult(plans, next),
+                records: records.map((v) => (v.id === next.id ? next : v)),
+              },
+        )
+      },
+      nextCheck(trade, r, Date.now()) - Date.now(),
+    )
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [doc.plans, doc.records])
+  return {
+    doc,
+    setDoc,
+    status,
+    conflict,
+    choose: readCloud,
+    epoch: 0,
+    count: 0,
+    records: doc.records ?? [],
+  }
 }
 
 export const shared = isActive()
@@ -268,6 +320,7 @@ function useSharedWorkspace() {
   const [doc, display] = useState(initial)
   const [status, setStatus] = useState('공유 연결 중')
   const [count, setCount] = useState(original.count)
+  const [records, setRecords] = useState<Observation[]>(original.records ?? [])
   const [epoch, setEpoch] = useState(0)
   const [conflict, setConflict] = useState(false)
   const current = useRef(initial)
@@ -345,6 +398,11 @@ function useSharedWorkspace() {
       })
       if (stopped.current) return
       setCount(snap.count)
+      if (snap.drawings) setRecords(snap.records ?? [])
+      else if (snap.records?.length) {
+        const newer = snap.records
+        setRecords((prev) => [...prev.filter((r) => !newer.some((n) => n.id === r.id)), ...newer])
+      }
       if (sending && !concurrent) {
         // A newer local stroke might already be queued behind this acknowledgement.
         base.current = snap
@@ -387,7 +445,7 @@ function useSharedWorkspace() {
     const t = window.setTimeout(sync, 300)
     return () => clearTimeout(t)
   }, [doc.drawings, doc.plans])
-  return { doc, setDoc, status, conflict, choose, epoch, count }
+  return { doc, setDoc, status, conflict, choose, epoch, count, records }
 }
 
 // Switching rooms reloads once so gestures, selection and undo history never cross workspaces.
