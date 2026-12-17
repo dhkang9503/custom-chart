@@ -2,6 +2,7 @@ import { activeTrade, syncRecords } from './watch.ts'
 import ScenarioPanel, { type PickTask } from './ScenarioPanel.tsx'
 import { closed, planView, reviewDue, type Plan } from './scenario.ts'
 import { FibResearch } from './FibResearch.tsx'
+import { BoxEditor } from './BoxEditor.tsx'
 import type { Band } from './fibHistory.ts'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
@@ -17,6 +18,7 @@ import {
   MousePointer2,
   ChartNoAxesGantt,
   Square,
+  Palette,
   Minus,
   Slash,
   Equal,
@@ -69,6 +71,9 @@ import {
   visibleBars,
   closest,
   bucket,
+  boxColor,
+  boxStart,
+  withBoxStart,
   DAY,
   START,
   SPLIT,
@@ -156,6 +161,7 @@ export default function App() {
       ? []
       : currentPlans.filter((p) => !doc.hiddenPlans?.includes(p.id))
   const [research, openResearch] = useState(false)
+  const [boxEditor, openBoxes] = useState<'all' | Drawing>()
   const [band, showBand] = useState<Band>()
   const [selected, setSelected] = useState<string>()
   const [draft, setDraft] = useState<Drawing>()
@@ -265,7 +271,7 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (research || (!dock.wide && scenarios && !picker)) return
+      if (boxEditor || research || (!dock.wide && scenarios && !picker)) return
       if (!picker && e.target instanceof HTMLElement &&
           e.target.closest('.sc-panel, input, select, textarea, [contenteditable]')) return
       if (picker) {
@@ -516,10 +522,16 @@ export default function App() {
       notify('같은 차트에서 다음 점을 찍어주세요.')
       return
     }
-    const d: Drawing = draft ?? { id: crypto.randomUUID(), side, tool, points: [] }
+    const d: Drawing = draft ?? { id: crypto.randomUUID(), side, tool, points: [],
+      ...(tool === 'box' ? { extendRight: true } : {}) }
     const next = { ...d, points: [...d.points, point] }
     if (next.points.length === pointCount[tool]) {
-      commit([...drawings, next])
+      // Only snap the time of the left edge. Freehand zone prices stay exact.
+      const start = tool === 'box' ? boxStart(next) : undefined
+      const first = start !== undefined ? closest(data[side], start) : undefined
+      const aligned = first && start !== undefined && Math.abs(first.t-start) <= step/2 &&
+        !next.points.some(p => p.t === start && p.snapped)
+      commit([...drawings, aligned ? withBoxStart(next, first.t) : next])
       cancel()
       setSelected(next.id)
     } else setDraft(next)
@@ -948,8 +960,20 @@ export default function App() {
             </button>
           </div>
         ) : active && !doc.locked ? (
-          <div className={active.tool === 'fib' ? 'context fib-actions' : 'context'}>
+          <div className={'context ' + active.tool + '-actions'}>
             <strong>{tools[active.tool][1]}</strong>
+            {active.tool === 'box' && (
+              <>
+                <button aria-label="박스 색상과 글씨" onClick={() => openBoxes(active)}>
+                  <Palette style={{ color: boxColor(active) }} />색상·글씨
+                </button>
+                <button aria-label="박스 오른쪽 연장" title="오른쪽 연장"
+                  aria-pressed={!!active.extendRight}
+                  onClick={() => edit({ ...active, extendRight: !active.extendRight })}>
+                  <MoveRight />연장
+                </button>
+              </>
+            )}
             {active.tool === 'fib' && (
               <>
                 <button aria-label="피보나치 과거 통계" onClick={() => openResearch(true)}>
@@ -1114,6 +1138,14 @@ export default function App() {
       )}
       {research && active?.tool==='fib' && !doc.locked && <FibResearch d={active} drawings={drawings}
         close={()=>openResearch(false)} show={showBand} current={band} />}
+      {boxEditor && !doc.locked && <BoxEditor
+        initial={boxEditor} drawings={drawings} bars={feed.data}
+        close={() => openBoxes(undefined)}
+        save={(next) => {
+          commit(next)
+          if (!next.some(d => d.id === selected)) setSelected(undefined)
+          openBoxes(undefined)
+        }} />}
       {menu && (
         <div className="backdrop" onClick={() => setMenu(undefined)}>
           <section
@@ -1255,6 +1287,10 @@ export default function App() {
               <>
                 <button className="option" onClick={()=>setMenu('sharing')}>
                   <Cloud/><span>비공개 작도 공유<small>{shared?status+' · '+count+'/'+ROOM_CAPACITY+' 연결':'개인 차트 · 다른 기기와 연결'}</small></span><ChevronRight/>
+                </button>
+                <button className="option" disabled={doc.locked || !drawings.some(d=>d.tool==='box')}
+                  onClick={() => { cancel(); openBoxes('all') }}>
+                  <Palette/><span>박스 관리<small>색상 · 글씨 · 시작 봉 · 오른쪽 연장</small></span><ChevronRight/>
                 </button>
                 <button className="option" onClick={() => patch({ percent: !doc.percent })}>
                   <Percent />

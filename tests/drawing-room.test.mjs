@@ -235,3 +235,18 @@ test('old tabs preserve plans, stale revisions and malformed plans cannot overwr
   await send(a, 'save', { revision: 3, drawings: [x, y], plans: [] })
   assert.deepEqual((await (await send(b, 'read')).json()).plans, [])
 })
+
+test('styled boxes round-trip across members and reject invalid or unrelated styling', async () => {
+  const box = { ...x, tool:'box', points:[...x.points,...y.points], boxLabel:'하락 0.5', boxTone:'resistance', extendRight:true }
+  const {send} = store()
+  await send(a,'create')
+  await send(a,'invite',{ticket})
+  await send(b,'join',{ticket})
+  assert.equal((await send(a,'save',{revision:1,drawings:[box]})).status,200)
+  assert.deepEqual((await (await send(b,'read')).json()).drawings,[box])
+  for (const invalid of [
+    {...box,boxTone:'constructor'}, {...box,boxTone:['support']}, {...box,boxTone:'#123456'},
+    {...box,boxLabel:12}, {...box,boxLabel:'two\nlines'}, {...box,boxLabel:'x'.repeat(33)},
+    {...box,boxLabel:'a\u202eb'}, {...x,boxTone:'support'}, {...x,boxLabel:'not a box'},
+  ]) assert.equal(validDrawings([invalid]),false)
+})
