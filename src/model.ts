@@ -32,6 +32,21 @@ export type XY = { x: number; y: number }
 export type Mode = 'free' | 'sync' | 'map'
 export type Magnet = 'off' | 'weak' | 'strong'
 export type Tool = 'pointer' | 'fib' | 'line' | 'horizontal' | 'box' | 'channel' | 'measure'
+export const boxTones = {
+  support: { name: '지지', color: '#a3ed67' },
+  resistance: { name: '저항', color: '#ff6243' },
+  watch: { name: '관찰', color: '#ffc45e' },
+  reference: { name: '참고', color: '#9daac0' },
+  blue: { name: '파랑', color: '#6fa7ff' },
+  violet: { name: '보라', color: '#c49bff' },
+} as const
+export type BoxTone = keyof typeof boxTones
+export const boxLabelLimit = 32
+export const isBoxTone = (value: unknown): value is BoxTone =>
+  typeof value === 'string' && Object.hasOwn(boxTones, value)
+export const validBoxLabel = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= boxLabelLimit &&
+  !/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u.test(value)
 export type Drawing = {
   id: string
   side: Side
@@ -39,8 +54,34 @@ export type Drawing = {
   points: Point[]
   projected?: boolean
   ray?: boolean
-  extendRight?: boolean // Fibonacci only. Older drawings may already have a dormant ray flag.
+  extendRight?: boolean // Fibonacci and boxes, independent of the trend line's ray.
   flip?: boolean
+  boxTone?: BoxTone
+  boxLabel?: string
+}
+export function boxCaption({ boxTone, boxLabel }: Drawing) {
+  const label = boxLabel?.trim() || ''
+  if (boxTone !== 'support' && boxTone !== 'resistance') return label
+  const role = boxTones[boxTone].name
+  if (!label) return role
+  return label.includes(role) ? label : role + ' · ' + label
+}
+export function boxColor(d: Drawing) {
+  return boxTones[d.boxTone ?? (d.projected ? 'violet' : 'blue')].color
+}
+export function boxStart(d: Drawing) {
+  return Math.min(d.points[0].t, d.points[1].t)
+}
+// Only move the time coordinate. Preserve both prices and the original end handle
+// so turning extension back off always leaves a finite, editable box.
+export function withBoxStart(d: Drawing, time: number): Drawing {
+  const [a,b] = d.points
+  const left = a.t <= b.t ? 0 : 1
+  const points = d.points.slice()
+  points[left] = { ...points[left], t: time, snapped: true }
+  if (time >= points[1-left].t)
+    points[1-left] = { ...points[1-left], t: time + Math.max(HOUR, Math.abs(a.t-b.t)) }
+  return { ...d, points }
 }
 export type Scale = { mid: number; range: number }
 export type View = { center: number; span: number; scale?: Scale }

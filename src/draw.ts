@@ -3,6 +3,8 @@ import { metrics, type Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import {
   anchorNames,
+  boxCaption,
+  boxColor,
   clamp,
   date,
   price,
@@ -77,6 +79,17 @@ function dot(ctx: Ctx, pos: XY, color: string, r: number) {
 }
 
 type Segment = [XY, XY]
+type Rect = { left: number; right: number; top: number; bottom: number }
+export type BoxTag = Rect & { id: string }
+export function boxBounds(d: Drawing, co: Coords): Rect {
+  const [a, b] = d.points.map(co.xy)
+  return {
+    left: Math.min(a.x, b.x),
+    right: Math.max(a.x, b.x, d.extendRight ? co.w : -Infinity),
+    top: Math.min(a.y, b.y),
+    bottom: Math.max(a.y, b.y),
+  }
+}
 function segments(d: Drawing, co: Coords): Segment[] {
   const [a, b, c] = d.points.map(co.xy)
   if (d.tool === 'horizontal')
@@ -88,7 +101,15 @@ function segments(d: Drawing, co: Coords): Segment[] {
     ]
   if (!b) return []
   switch (d.tool) {
-    case 'box':
+    case 'box': {
+      const { left, right, top, bottom } = boxBounds(d, co)
+      const tl = {x:left, y:top}, tr = {x:right, y:top}
+      const bl = {x:left, y:bottom}, br = {x:right, y:bottom}
+      const edges: Segment[] = [[bl,tl], [tl,tr], [bl,br]]
+      // An open-ended band has no vertical edge at the price axis.
+      if (!d.extendRight) edges.push([tr,br])
+      return edges
+    }
     case 'measure': {
       const top = { x: b.x, y: a.y },
         bot = { x: a.x, y: b.y }
@@ -131,7 +152,12 @@ function distance(p: XY, [a, b]: Segment) {
   const k = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1)
   return Math.hypot(p.x - a.x - k * dx, p.y - a.y - k * dy)
 }
-export function hit(drawings: Drawing[], co: Coords, mouse: XY, selected?: string) {
+export function hit(drawings: Drawing[], co: Coords, mouse: XY, selected?: string, tags: BoxTag[] = []) {
+  const tag = tags.find(r => mouse.x >= r.left && mouse.x <= r.right && mouse.y >= r.top && mouse.y <= r.bottom)
+  if (tag) {
+    const d = drawings.find(d => d.id === tag.id)
+    if (d) return { d, index: -1 }
+  }
   const ordered = drawings
     .slice()
     .reverse()
@@ -146,32 +172,36 @@ export function hit(drawings: Drawing[], co: Coords, mouse: XY, selected?: strin
 function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step: number) {
   const segs = segments(d, co)
   const [a, b] = d.points.map(co.xy)
-  const color = d.projected ? '#c49bff' : d.tool === 'measure' ? '#75dccc' : '#6fa7ff'
-  const alpha = selected ? drawingAlpha.selected : drawingAlpha.normal
-  const dash = d.projected ? [5, 4] : []
-  if (b && (d.tool === 'box' || d.tool === 'measure')) {
+  const box = d.tool === 'box'
+  const color = box ? boxColor(d) : d.projected ? '#c49bff' : d.tool === 'measure' ? '#75dccc' : '#6fa7ff'
+  const alpha = box && d.boxTone ? (selected ? 'ff' : 'be') : selected ? drawingAlpha.selected : drawingAlpha.normal
+  const dash = d.projected || d.boxTone === 'reference' ? [5, 4] : []
+  if (b && box) {
+    const r = boxBounds(d, co)
+    ctx.fillStyle = color + (d.boxTone ? '18' : '11')
+    ctx.fillRect(r.left, r.top, r.right - r.left, r.bottom - r.top)
+  }
+  if (b && d.tool === 'measure') {
     ctx.fillStyle = color + '11'
     ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y)
-    if (d.tool === 'measure') {
-      const [start, end] = d.points
-      const delta = end.p - start.p
-      const label =
-        price(delta) +
-        '  ' +
-        percent((delta / start.p) * 100) +
-        '  ·  ' +
-        Math.abs(Math.round((end.t - start.t) / step)) +
-        '봉'
-      chip(
-        ctx,
-        label,
-        clamp((a.x + b.x) / 2, 105, co.w - 105),
-        clamp(Math.min(a.y, b.y) - 14, 12, co.h - 12),
-        '#23475b' + alpha,
-        ink + drawingAlpha.label,
-      )
-      line(ctx, a, b, color + alpha, 1, [3, 3])
-    }
+    const [start, end] = d.points
+    const delta = end.p - start.p
+    const label =
+      price(delta) +
+      '  ' +
+      percent((delta / start.p) * 100) +
+      '  ·  ' +
+      Math.abs(Math.round((end.t - start.t) / step)) +
+      '봉'
+    chip(
+      ctx,
+      label,
+      clamp((a.x + b.x) / 2, 105, co.w - 105),
+      clamp(Math.min(a.y, b.y) - 14, 12, co.h - 12),
+      '#23475b' + alpha,
+      ink + drawingAlpha.label,
+    )
+    line(ctx, a, b, color + alpha, 1, [3, 3])
   }
   if (b && d.tool === 'fib') {
     line(ctx, a, b, '#a7b4c6' + alpha, 1, [4, 5])
@@ -206,7 +236,7 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
     if (d.tool === 'horizontal')
       chip(ctx, price(d.points[0].p), co.w - 39, a.y, '#315388' + alpha, ink + drawingAlpha.label)
   }
-  if (selected) for (const p of d.points) dot(ctx, co.xy(p), ink, 5)
+  if (selected && !box) for (const p of d.points) dot(ctx, co.xy(p), ink, 5)
 }
 
 function ticks(span: number, pixels: number, gap: number) {
@@ -274,6 +304,7 @@ function compress(bars: Candle[], co: Coords) {
 // Scenario guides are separate from hit-tested drawings and their undo stack.
 function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exchange?: ExchangeSnapshot) {
   const { w, h } = co
+  const occupied: Rect[] = []
   const tags: { label: string; y: number; tint: string }[] = []
   const purple = '#c0a1ff',
     gold = '#ffb455',
@@ -364,11 +395,83 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
     const at = clamp(y, last + 21, h - 11 - (visible.length - i - 1) * 21)
     last = at
     const right=w-4
+    occupied.push({ left:right-size-4, right:w, top:at-11, bottom:at+11 })
     if (Math.abs(y - at) > 2) line(ctx, { x:right-size, y: at }, { x:right-size-12, y }, tint + 'b0')
     chip(ctx, label, right-size/2, at, '#0e1726d6', tint, size)
     ctx.fillStyle = tint
     ctx.fillRect(right-2, at - 7, 2, 14)
   }
+  return occupied
+}
+
+// Fit labels in the free space between wicks, trade tags and earlier labels.
+// The underlying prices never move, even if a connector is needed.
+function paintBoxLabels(ctx: Ctx, boxes: Drawing[], co: Coords, bars: Candle[], step: number,
+  occupied: Rect[], selected?: string) {
+  const tags: BoxTag[] = []
+  if (!boxes.length || co.h < 24 || co.w < 48) return tags
+  const candles = bars.map(b => {
+    const x = co.x(b.t), pad = clamp((co.x(b.t + step) - x) * .35, 1, 17) + 3
+    return {left:x-pad, right:x+pad, top:co.y(b.h)-2, bottom:co.y(b.l)+2}
+  })
+  const font = '600 11px system-ui, sans-serif'
+  ctx.font = font
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'middle'
+  const order = boxes.slice().reverse().sort((a,b) => Number(b.id === selected) - Number(a.id === selected))
+  for (const d of order) {
+    const caption = boxCaption(d)
+    if (!caption) continue
+    const r = boxBounds(d, co)
+    if (r.right < 0 || r.left > co.w || r.bottom < 0 || r.top > co.h) continue
+    const start = Math.max(0, r.left), end = Math.min(co.w, r.right)
+    const middle = (Math.max(0,r.top) + Math.min(co.h,r.bottom)) / 2
+    const target = clamp(ctx.measureText(caption).width + 20, 42, Math.min(co.w * .65, 202))
+    let best: BoxTag | undefined
+    let score = -Infinity
+    for (const dy of [0, -23, 23, -46, 46]) {
+      const y = clamp(middle + dy, 12, co.h - 12)
+      const blockers = [...occupied, ...tags, ...candles]
+        .filter(b => b.top <= y+11 && b.bottom >= y-11)
+        .sort((a,b) => b.right - a.right)
+      let right = Math.min(co.w - 5, Math.max(end - 5, start + target))
+      for (const block of [...blockers, {left:0,right:0}]) {
+        const left = Math.max(4, block.right + 4, right - target)
+        const width = right - left
+        const value = width - Math.abs(y-middle) * .55 - Math.abs(end-right) * .04
+        if (right >= start && width >= 42 && value > score) {
+          best = {id:d.id, left, right, top:y-10, bottom:y+10}
+          score = value
+        }
+        right = Math.min(right, block.left - 4)
+        if (right < start) break
+      }
+      if (best && best.right - best.left >= target - .1) break
+    }
+    if (!best) continue
+    const {left, right, top} = best
+    const y = top + 10, color = boxColor(d)
+    let label = caption
+    const letters = Array.from(caption)
+    while (letters.length && ctx.measureText(label).width > right-left-19) {
+      letters.pop()
+      label = letters.join('') + '…'
+    }
+    if (y < r.top || y > r.bottom)
+      line(ctx, {x:right-4,y:clamp(y,r.top,r.bottom)}, {x:right-4,y}, color+'bb')
+    ctx.fillStyle = '#0b111cf5'
+    ctx.beginPath()
+    ctx.roundRect(left, top, right-left, 20, 5)
+    ctx.fill()
+    ctx.strokeStyle = color+'88'
+    ctx.lineWidth = 1
+    ctx.stroke()
+    ctx.fillStyle = color
+    ctx.fillRect(left+4,top+4,2,12)
+    ctx.fillText(label, left+11, y+.5)
+    tags.push(best)
+  }
+  return tags
 }
 
 export type PaintOptions = {
@@ -391,12 +494,12 @@ export type PaintOptions = {
   ghost?: XY[]
   marker: string
 }
-export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
+export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag[] {
   const ctx = canvas.getContext('2d')!
   const { co, step, drawings, selected, anchors, cursor, snapped, volume, base, lineMode, ghost } =
     options
   const { w, h } = co
-  if (w < 1 || h < 1) return
+  if (w < 1 || h < 1) return []
   const ratio = Math.min(3, window.devicePixelRatio || 1)
   const cw = Math.round((w + axis) * ratio),
     ch = Math.round((h + bottom) * ratio)
@@ -438,6 +541,9 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
       text(ctx, '과거 80% · '+band.r.toFixed(3), w-5, Math.max(10,top+10),'#bacfff','right',10)
     }
   }
+  // Paint the bands under the candles so neither body nor wick changes colour.
+  const boxes = drawings.filter(d => d.tool === 'box' && d.points.length === 2)
+  for (const d of boxes) paintDrawing(ctx, d, co, d.id === selected, step)
   let maxVol = 1,
     high = bars[0],
     low = bars[0]
@@ -514,9 +620,16 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
       )
     }
   }
-  for (const d of drawings) paintDrawing(ctx, d, co, d.id === selected, step)
-  if (options.plans || options.preview || options.exchange)
-    paintPlans(ctx, co, options.plans ?? [], options.preview, options.exchange)
+  for (const d of drawings) if (d.tool !== 'box') paintDrawing(ctx, d, co, d.id === selected, step)
+  const occupied = paintPlans(ctx, co, options.plans ?? [], options.preview, options.exchange)
+  for (const d of boxes) if (d.id === selected) {
+    for (const p of d.points) {
+      const pos = co.xy(p)
+      dot(ctx, pos, ink, 5)
+      occupied.push({left:pos.x-9,right:pos.x+9,top:pos.y-9,bottom:pos.y+9})
+    }
+  }
+  const boxTags = paintBoxLabels(ctx, boxes, co, bars, step, occupied, selected)
   for (const [i, anchor] of anchors.entries()) {
     const pos = co.xy(anchor)
     line(ctx, { x: pos.x, y: 0 }, { x: pos.x, y: h }, accent + drawingAlpha.normal, 1, [3, 5])
@@ -578,4 +691,5 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions) {
         axis - 2,
       )
   }
+  return boxTags
 }

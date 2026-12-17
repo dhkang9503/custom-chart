@@ -1,4 +1,4 @@
-import { pointCount } from '../src/model.ts'
+import { isBoxTone, pointCount, validBoxLabel } from '../src/model.ts'
 
 // Only data needed for rendering belongs in the shared document.
 export function validDrawings(list) {
@@ -29,6 +29,8 @@ export function validDrawings(list) {
       !Object.keys(d).every(
         (k) =>
           ['id', 'side', 'tool', 'points'].includes(k) ||
+          (d.tool === 'box' && k === 'boxTone' && isBoxTone(d.boxTone)) ||
+          (d.tool === 'box' && k === 'boxLabel' && validBoxLabel(d.boxLabel)) ||
           (['flip', 'projected', 'ray', 'extendRight'].includes(k) && typeof d[k] === 'boolean'),
       )
     )

@@ -28,6 +28,8 @@ import {
   pair,
   periods,
   pointCount,
+  isBoxTone,
+  validBoxLabel,
   type Drawing,
   type Pair,
   type View,
@@ -87,6 +89,8 @@ export function validate(value: unknown): value is Workspace {
       (d) =>
         d &&
         Object.hasOwn(pointCount, d.tool) &&
+        (d.boxTone === undefined || (d.tool === 'box' && isBoxTone(d.boxTone))) &&
+        (d.boxLabel === undefined || (d.tool === 'box' && validBoxLabel(d.boxLabel))) &&
         Array.isArray(d.points) &&
         d.points.length === pointCount[d.tool] &&
         d.points.every((p) => p && Number.isFinite(p.p) && Number.isFinite(p.t)),

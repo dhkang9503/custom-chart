@@ -3,7 +3,7 @@ import type { Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointer } from 'react'
 import { Maximize2, Minimize2, RotateCcw } from 'lucide-react'
-import { axis, bottom, hit, render } from './draw.ts'
+import { axis, bottom, hit, render, type BoxTag } from './draw.ts'
 import {
   clamp,
   coordinates,
@@ -95,6 +95,7 @@ function position(event: ReactPointer<HTMLCanvasElement>): XY {
 export default function Chart(props: Props) {
   const { data, side, step, view, scale, expanded, drawings, draft, cursor, selected, anchors } = props
   const canvas = useRef<HTMLCanvasElement>(null)
+  const boxTags = useRef<BoxTag[]>([])
   const [size, setSize] = useState({ w: 1, h: 1 })
   const [editing, setEditing] = useState<Drawing>()
   const pointers = useRef(new Map<number, XY>())
@@ -137,7 +138,7 @@ export default function Chart(props: Props) {
       const next = cursor ? [...draft.points, cursor.point] : draft.points
       active.push({ ...draft, points: next })
     }
-    render(canvas.current!, {
+    boxTags.current = render(canvas.current!, {
       co,
       plans: props.plans,
       exchange: props.exchange,
@@ -235,7 +236,7 @@ export default function Chart(props: Props) {
       inspect(pos, touch)
       return
     }
-    const target = hit(drawings, co, pos, selected)
+    const target = hit(drawings, co, pos, selected, boxTags.current)
     if (target && !props.locked && target.d.id === selected) {
       if (touch && target.index >= 0) {
         const point = target.d.points[target.index]
