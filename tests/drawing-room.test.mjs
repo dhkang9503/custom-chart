@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import worker, { DrawingRoom } from '../worker/index.js'
 import { validDrawings } from '../worker/validation.js'
-import { issueInvite, reconcile, splitInvite } from '../src/room.ts'
+import { issueInvite, reconcile, sharedEdits, splitInvite } from '../src/room.ts'
 
 const a = 'a'.repeat(32),
   b = 'b'.repeat(32),
@@ -249,4 +249,22 @@ test('styled boxes round-trip across members and reject invalid or unrelated sty
     {...box,boxLabel:12}, {...box,boxLabel:'two\nlines'}, {...box,boxLabel:'x'.repeat(33)},
     {...box,boxLabel:'a\u202eb'}, {...x,boxTone:'support'}, {...x,boxLabel:'not a box'},
   ]) assert.equal(validDrawings([invalid]),false)
+})
+
+test('box-only edits leave an execution, alarm records and active plan untouched', async () => {
+  const { send, state } = store()
+  await send(a, 'create')
+  const room = state()
+  room.plans = [{ kind: 'trade', id: 'active', stage: '진입' }]
+  room.execution = { id: 'running' }
+  room.records = [{ id: 'active', cursor: 1234 }]
+  const before = structuredClone(room)
+  const box = { ...x, tool:'box', points:[...x.points,...y.points], boxLabel:'1차 지지', boxTone:'support', extendRight:true }
+  const change = sharedEdits({ drawings:[box], plans:structuredClone(room.plans) }, before)
+  assert.deepEqual(change, { revision:1, drawings:[box] })
+  assert.equal((await send(a, 'save', change)).status, 200)
+  assert.deepEqual(state(), {...before, revision:2, drawings:[box]})
+  assert.deepEqual(sharedEdits({ drawings:[box], plans:[] }, before).plans, [])
+  assert.deepEqual(await (await send(a, 'save', {...change, drawings:[{...box,boxTone:1}]})).json(), {error:'drawings'})
+  assert.deepEqual(await (await send(a, 'save', {...change, plans:[{}]})).json(), {error:'plans'})
 })
