@@ -17,6 +17,7 @@ import {
   isActive,
   reconcile,
   requestRoom,
+  sharedEdits,
   type Snapshot,
 } from './room.ts'
 import { useEffect, useState, useRef } from 'react'
@@ -464,11 +465,8 @@ function useSharedWorkspace() {
     busy.current = true
     const sending = dirty()
     try {
-      const { snap, conflict: concurrent } = await requestRoom(member!, sending ? 'save' : 'read', {
-        revision: base.current.revision,
-        drawings: sending ? current.current.drawings : undefined,
-        plans: sending ? (current.current.plans ?? []) : undefined,
-      })
+      const { snap, conflict: concurrent } = await requestRoom(member!, sending ? 'save' : 'read',
+        sending ? sharedEdits(current.current, base.current) : { revision: base.current.revision })
       if (stopped.current) return
       setCount(snap.count)
       if (!sending && !snap.drawings) void assist(snap)

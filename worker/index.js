@@ -135,13 +135,12 @@ export class DrawingRoom {
     const invite =
       typeof candidate === 'string' && token.test(candidate) ? await digest(candidate) : null
     const notMember = () => issue ? reply({ error: 'not_member' }, 403) : denied()
-    if (
-      action === 'save' &&
-      (!validDrawings(drawings) ||
-        (plans !== undefined && !validPlans(plans)) ||
-        new TextEncoder().encode(JSON.stringify(drawings)).length > 100 * 1024)
-    )
-      return reply({ error: 'invalid' }, 400)
+    if (action === 'save') {
+      if (!validDrawings(drawings)) return reply({ error: 'drawings' }, 400)
+      if (plans !== undefined && !validPlans(plans)) return reply({ error: 'plans' }, 400)
+      if (new TextEncoder().encode(JSON.stringify(drawings)).length > 100 * 1024)
+        return reply({ error: 'size' }, 413)
+    }
     return this.storage.transaction(async (tx) => {
       let r = await tx.get('room')
       const now = Date.now()

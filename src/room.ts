@@ -12,6 +12,16 @@ export type Snapshot = {
   drawings: Drawing[]
   plans?: Plan[]
 }
+// A drawing-only save must leave server-owned trade state and monitoring alone.
+// Include an explicit [] when deleting the last plan.
+export function sharedEdits(current: Pick<Snapshot, 'drawings' | 'plans'>, base: Snapshot) {
+  const plans = current.plans ?? []
+  return {
+    revision: base.revision,
+    drawings: current.drawings,
+    ...(JSON.stringify(plans) === JSON.stringify(base.plans ?? []) ? {} : { plans }),
+  }
+}
 const memberKey = 'fractal.member.v1'
 const activeKey = 'fractal.sharing.v1'
 export function cacheKey(member: Member) {
@@ -99,8 +109,14 @@ export async function requestRoom(
         ? '이미 사용했거나 만료된 링크예요. 새 연결 링크가 필요해요.'
         : '연결 권한 없음',
     )
-  if (result.status === 413 || result.status === 400)
-    throw Error('작도와 시나리오의 용량 또는 형식을 확인해 주세요.')
+  if (result.status === 413) throw Error('공유 저장 용량을 초과했어요.')
+  if (result.status === 400) {
+    const issue = await result.json().catch(() => null)
+    if (issue?.error === 'drawings') throw Error('공유 저장 실패 · 작도 형식을 확인해 주세요.')
+    if (issue?.error === 'plans') throw Error('공유 저장 실패 · 시나리오 형식을 확인해 주세요.')
+    if (issue?.error === 'invalid') throw Error('공유 서버가 저장 형식을 거절했어요. 다시 시도합니다.')
+    throw Error('공유 요청 오류 (400) · 저장을 재시도합니다.')
+  }
   if (
     (!result.ok && result.status !== 409) ||
     !result.headers.get('Content-Type')?.includes('application/json')
