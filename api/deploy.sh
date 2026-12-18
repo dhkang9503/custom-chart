@@ -47,10 +47,16 @@ systemctl --user enable chart-api.service
 systemctl --user restart chart-api.service
 for _ in {1..40}; do
   if systemctl --user is-active --quiet chart-api.service && \
-     curl --fail --silent --max-time 2 http://127.0.0.1:8789/readyz | grep -q '"ready": true'; then
+     curl --fail --silent --max-time 2 http://127.0.0.1:8789/readyz | \
+       .venv/bin/python -c 'import json, sys
+body = sys.stdin.buffer.read()
+if not body:
+    sys.exit(1)
+status = json.loads(body)
+sys.exit(0 if status.get("ready") is True and status.get("readOnly") is True else 1)'; then
     trap - ERR
     rm -f "$release/.readiness"
-    echo "Gate sync ready."
+    echo "Gate sync ready. Running API verified GET-only."
     exit 0
   fi
   sleep 2

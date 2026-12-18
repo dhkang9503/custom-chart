@@ -173,6 +173,7 @@ export async function readExchange(storage, env, member, resource) {
       streaming: data.streaming,
       eventsPending: data.eventsPending,
       fresh: data.fresh,
+      readOnly: data.readOnly === true,
     }
     if (resource === 'snapshot') {
       if (
@@ -185,7 +186,6 @@ export async function readExchange(storage, env, member, resource) {
       )
         throw new ApiFailure('invalid_data')
       for (const k of ['account', 'position', 'orders', 'fills', 'history']) payload[k] = data[k]
-      payload.readOnly = data.readOnly === true
       payload.events = ((await storage.get('exchange-events')) ?? []).slice(0, 30)
     } else if (resource !== 'health') payload[resource] = data[resource]
     if (!(await paired())) return denied()

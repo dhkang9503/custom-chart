@@ -172,7 +172,11 @@ class Service:
         last = snap["syncedAt"] if snap else None
         fresh = bool(self.healthy and last and 0 <= now - last < 45000)
         if req.path == "/readyz":
-            return reply({"ready": fresh}, 200 if fresh else 503)
+            # Bind the rollout check to the running process, not just its release files.
+            routes = tuple(req.app.router.routes())
+            read_only = bool(routes) and all(r.method == "GET" for r in routes)
+            return reply({"ready": fresh and read_only, "readOnly": read_only},
+                         200 if fresh and read_only else 503)
         if not self.authenticated(req):
             return reply({"error": "denied"}, 403)
         if req.query_string not in ("", "symbol=BTCUSDT"):
@@ -180,13 +184,13 @@ class Service:
         name = req.path.split("/")[-1]
         info = {"exchange": "gate", "symbol": "BTCUSDT", "syncedAt": last, "fresh": fresh,
                 "streaming": bool(self.gate and self.gate.streaming),
-                "eventsPending": bool(self.ledger.pending())}
+                "eventsPending": bool(self.ledger.pending()), "readOnly": True}
         if name == "health":
             return reply(info)
         if not fresh:
             return reply({**info, "error": "stale"}, 503)
         if name == "snapshot":
-            return reply({**snap, **info, "readOnly": True,
+            return reply({**snap, **info,
                           "fills": self.ledger.recent("fills", 100),
                           "history": self.ledger.recent("history", 20)})
         if name in ("fills", "history"):
