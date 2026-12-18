@@ -307,7 +307,7 @@ export function GatePanel({ view, docked, ratio, close }: {
     <div className="sc-wrap">
       <div className="sc-head">
         <Wallet /><h2>Gate</h2>
-        <span className="sc-sync">{view.data?.readOnly ? '서버 조회 전용' : '조회 전용'}</span>
+        <span className="sc-sync">{view.data?.readOnly ? '서버 조회 전용' : '차트 조회 전용'}</span>
         <button onClick={close} aria-label="Gate 닫기">{docked ? <PanelRightClose /> : <X />}</button>
       </div>
       <div className="sc-scroll"><ExchangePanel view={view} /></div>

@@ -19,6 +19,7 @@ const payload = () => ({
   symbol: 'BTCUSDT',
   syncedAt: Date.now(),
   fresh: true,
+  readOnly: true,
   account: { equity: 690 },
   position: null,
   orders: [],
@@ -162,6 +163,7 @@ test('GET allowlist, signed request and response isolation, including revocation
     assert.match(result.headers.get('cache-control'), /no-store/)
     const body = await result.json()
     assert.ok(!('secret' in body))
+    assert.equal(body.readOnly, true)
     if (name !== 'account' && name !== 'snapshot') assert.ok(!('account' in body))
   }
   const revoked = await call('snapshot', async () => {

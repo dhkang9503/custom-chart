@@ -146,6 +146,18 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await client.get(route)
 
+    async def test_readiness_checks_running_routes(self):
+        async with TestClient(TestServer(application(self.svc))) as c:
+            res = await c.get("/readyz")
+            self.assertEqual(res.status, 200)
+            self.assertEqual(await res.json(), {"ready": True, "readOnly": True})
+        mixed = application(self.svc)
+        mixed.router.add_post("/fixture", self.svc.read)
+        async with TestClient(TestServer(mixed)) as c:
+            res = await c.get("/readyz")
+            self.assertEqual(res.status, 503)
+            self.assertEqual(await res.json(), {"ready": False, "readOnly": False})
+
     async def test_entire_and_partial_protection(self):
         for side, size, tp, sl in [('LONG', -80, 1, 2), ('SHORT', 80, 2, 1)]:
             for kind, rule in [('TP', tp), ('SL', sl)]:
@@ -204,7 +216,11 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
                 r = await c.get(path, headers=auth)
                 self.assertEqual(r.status, 200)
                 self.assertIn("no-store", r.headers["Cache-Control"])
-                self.assertTrue((await r.json())["fresh"])
+                result = await r.json()
+                self.assertTrue(result["fresh"])
+                self.assertTrue(result["readOnly"])
+                self.assertNotIn("enabled", result)
+                self.assertNotIn("trading", result)
                 self.assertEqual((await c.get(path, headers=auth)).status, 403)
             self.assertEqual((await c.get("/v1/orders", headers=headers("/v1/fills"))).status, 403)
             self.assertEqual((await c.post("/v1/orders")).status, 405)
