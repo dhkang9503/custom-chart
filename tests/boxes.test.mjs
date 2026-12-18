@@ -64,7 +64,7 @@ test('labels fit phones and desktops, avoid candles, order tags and other labels
       const co=coords(width,240)
       const bars=[{t:START+10*HOUR,h:125,l:90,o:115,c:109,v:1}]
       const tags=render(canvas,{co,step:HOUR,bars,drawings,anchors:[],volume:false,
-        exchange:{position:{side:'SHORT',entryPrice:110},fills:[]}})
+        exchange:{position:{side:'SHORT',entryPrice:110},fills:[],orders:[],hidden:[]}})
       assert.equal(tags.length,2)
       for (const r of tags) {
         assert.ok(r.left>=0 && r.right<=width && r.top>=0 && r.bottom<=240)
@@ -75,6 +75,46 @@ test('labels fit phones and desktops, avoid candles, order tags and other labels
       const [a,b]=tags
       assert.ok(a.right<b.left || b.right<a.left || a.top>b.bottom || b.top>a.bottom)
       assert.deepEqual(render(canvas,{co,step:HOUR,bars,drawings:[{...zone,points:[]}],anchors:[]}),[])
+    }
+  } finally { delete globalThis.window }
+})
+
+test('Gate hit areas group remaining orders, reserve protection labels and honor hidden layers', () => {
+  const labels = []
+  const ctx = new Proxy({
+    measureText: value => ({width: Array.from(value).length * 6}),
+    fillText: (text, x, y) => labels.push({text, x, y}),
+  }, {get:(target,key) => target[key] ?? (() => {})})
+  const orders = Array.from({length:30}, (_, i) => ({
+    id: String(i), side:'SELL', kind:'LIMIT', price:110+i*0.1, remainingQuantity:0.0002,
+  }))
+  orders.push({id:'tp',side:'BUY',kind:'TP',triggerPrice:95,price:0,remainingQuantity:0.01})
+  orders.push({id:'sl',side:'BUY',kind:'SL',triggerPrice:110,price:0,remainingQuantity:0,closeAll:true})
+  globalThis.window = { devicePixelRatio: 1 }
+  try {
+    for (const width of [248, 960]) {
+      function paint(hidden) {
+        const orderTags = []
+        labels.length = 0
+        render({getContext:()=>ctx}, {
+          co:coords(width,240),step:HOUR,bars:[],anchors:[],drawings:[],volume:false,orderTags,
+          exchange:{position:{side:'SHORT',entryPrice:110,quantity:0.04},orders,fills:[],hidden},
+        })
+        return orderTags
+      }
+      const areas = paint([])
+      assert.equal(areas.length, 3)
+      assert.equal(areas.find(t=>t.group.orders.length===30).group.quantity,0.006)
+      for (const a of areas) {
+        assert.ok(a.top >= 0 && a.bottom <= 240)
+        assert.ok(areas.every(b=>b===a || b.bottom<=a.top || b.top>=a.bottom))
+      }
+      for (const s of ['TP 부분 25%', 'SL 전체', '매도 ×30','Gate 숏']) {
+        assert.ok(labels.some(l=>l.text.startsWith(s)),s)
+      }
+      assert.equal(paint(['tp','open']).length,1)
+      assert.equal(paint(['tp','sl','position','open','fills']).length,0)
+      assert.ok(labels.every(l=>!l.text.startsWith('Gate 숏')))
     }
   } finally { delete globalThis.window }
 })

@@ -3,9 +3,8 @@ import assert from 'node:assert/strict'
 import { DAY } from '../src/model.ts'
 import {
   closed,
-  reviewDue,
+  readLegacy,
   kst,
-  metrics,
   parsePrice,
   planView,
   problem,
@@ -43,55 +42,23 @@ const trade = {
   cancel: 80,
   trigger: '이하',
 }
-test('long and short use midpoint unless a valid weighted average is supplied', () => {
-  assert.equal(problem(trade), '')
-  assert.equal(metrics(trade).entry, 105)
-  assert.equal(metrics(trade).ratio, 2)
-  assert.equal(metrics({ ...trade, avg: 109 }).ratio, 4)
-  const long = { ...trade, side: 'LONG', tp: 125, sl: 95, cancel: 130, trigger: '이상' }
-  assert.equal(problem(long), '')
-  assert.equal(metrics(long).ratio, 2)
-  for (const item of [
-    { ...long, tp: 110 },
-    { ...long, sl: 100 },
-    { ...trade, tp: 100 },
-    { ...trade, sl: 110 },
-    { ...trade, avg: 111 },
-    { ...trade, low: 111 },
-    { ...trade, risk: 0 },
-    { ...trade, stage: 'auto' },
-    { ...trade, tp: Infinity },
-  ])
-    assert.ok(problem(item))
-})
-test('price grouping and KST deadlines across month boundaries, manual lifecycle', () => {
-  assert.equal(parsePrice(' 12,345.6 '), 12345.6)
-  for (const value of ['12,34', '1e3', '', '0x10']) assert.ok(Number.isNaN(parsePrice(value)))
+test('legacy caches load without a drawing revision or active trade', () => {
+  const drawings = [{ id: 'fixture', tool: 'horizontal' }]
+  const doc = { drawings, plans: [trade, macro], records: [{ ended: 1 }] }
+  const base = structuredClone(doc)
+  assert.equal(validPlans(doc.plans), false)
+  readLegacy(doc)
+  readLegacy(base)
+  assert.equal(doc.drawings, drawings)
+  assert.deepEqual(doc, { plans: [macro], drawings })
+  assert.deepEqual(doc, base)
+  assert.ok(validPlans(doc.plans))
+  assert.equal(closed(macro), false)
+  assert.equal(closed({ ...macro, archived: true }), true)
+  assert.equal(parsePrice('44,950.5'), 44950.5)
   assert.equal(kst(now), '2026-02-01T04:00')
-  assert.equal(Date.parse(kst(now) + '+09:00'), now)
-  const timed = { ...trade, cancel: undefined, deadline: now }
-  assert.ok(problem({ ...timed, deadline: undefined }))
-  assert.equal(problem(timed), '')
-  assert.equal(reviewDue(timed, now - 1), false)
-  assert.equal(reviewDue(timed, now), true)
-  assert.equal(closed(timed), false)
-  assert.equal(reviewDue(trade, now), false)
-  assert.equal(reviewDue({ ...timed, deadline: now + DAY }, now), false)
-  assert.ok(validPlans([macro, timed]))
-  for (const stage of ['부분체결', '진입', '익절', '손절', '폐기']) {
-    const t = { ...timed, stage }
-    assert.equal(reviewDue(t, now), false)
-    assert.equal(closed(t), ['익절', '손절', '폐기'].includes(stage))
-  }
 })
-test('review reminders do not shift or widen a trade chart', () => {
-  const view = planView(trade, now, 97)
-  for (const deadline of [now - 30 * DAY, now + 30 * DAY]) {
-    const timed = { ...trade, deadline }
-    assert.deepEqual(planView(timed, now, 97), view)
-    assert.equal(reviewDue(timed, now), deadline < now)
-  }
-})
+
 test('a saved BCD range preserves both sets of four anchors and ordered path', () => {
   const a = [20, 40, 30, 35].map((p, i) => ({ t: now + i * DAY, p, snapped: true }))
   const b = a.map((v) => ({ ...v, t: v.t + 20 * DAY, p: v.p * 3 }))
@@ -112,22 +79,10 @@ test('a saved BCD range preserves both sets of four anchors and ordered path', (
     assert.ok(Math.abs(p - v.scale.mid) < v.scale.range / 2)
   }
 })
-test('linked plans merge by id, cannot orphan active children or silently overwrite shared edits', () => {
-  const second = { ...trade, id: 't2' }
-  const archive = { ...macro, archived: true }
-  const merged = reconcile([macro], [macro, trade], [macro, second])
+test('macro edits merge by id and duplicate ids are rejected', () => {
+  const merged = reconcile([macro], [macro, {...macro, id:'b'}], [macro, {...macro, id:'c'}])
+  assert.ok(validPlans(merged))
   assert.equal(merged.length, 3)
-  assert.equal(validPlans(merged), false)
-  assert.ok(validPlans(merged, true))
-  assert.ok(validPlans([{ ...trade, parent: '' }]))
-  assert.ok(validPlans([archive, { ...trade, stage: '폐기' }]))
-  assert.equal(reconcile([trade], [{ ...trade, tp: 75 }], [{ ...trade, stage: '진입' }]), undefined)
-  for (const list of [
-    [macro, macro],
-    [trade],
-    [archive, trade],
-    [{ ...macro, token: 'bad' }],
-    Array.from({ length: 150 }, (_, i) => ({ ...macro, id: 'm' + i, reason: '가'.repeat(400) })),
-  ])
-    assert.equal(validPlans(list), false)
+  assert.equal(validPlans([macro, macro]), false)
+  assert.equal(validPlans([{...macro, risk: 3}]), false)
 })

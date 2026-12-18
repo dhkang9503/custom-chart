@@ -1,19 +1,15 @@
-import { useEffect, useState } from 'react'
-import { Eye, EyeOff, RefreshCw } from 'lucide-react'
+import { useEffect, useState, useRef, useLayoutEffect } from 'react'
+import { Eye, EyeOff, RefreshCw, PanelRightClose, Wallet, X } from 'lucide-react'
+import { layerNames, orderName, orderPrice, orderTint, protective, type Layer } from './gateLayers.ts'
+import { useLocalList } from './preferences.ts'
 import { getMember } from './room.ts'
-import { kst, type Trade } from './scenario.ts'
+import { kst } from './scenario.ts'
 import {
   actions,
-  comparePlan,
   hasAccountSummary,
-  isRiskDefault,
   syncProblem,
-  validRisk,
-  type ExchangeDisplay,
-  type RiskDefault,
   type ExchangeSnapshot,
 } from './exchange.ts'
-import { OrderPanel, JournalRow } from './OrderPanel.tsx'
 import './exchange.css'
 
 const usd = (x: number | null) =>
@@ -28,20 +24,18 @@ type State = {
   data?: ExchangeSnapshot
 }
 
-// A poll started before a settings change can finish after the write.
-function latest<T extends { revision: number }>(a?: T, b?: T) {
-  return (a?.revision ?? -1) > (b?.revision ?? -1) ? a : b
-}
-
 // Account data lives in memory only, separate from both personal and shared
 // drawings. Clear it when the tab is hidden or the pairing changes.
 export function useExchange(enabled: boolean) {
   const [state, setState] = useState<State>({ status: 'off' })
-  const overlay = !!state.data && (state.data.display?.visible ?? true)
-  const [savingDisplay, setSavingDisplay] = useState(false)
-  const [displayError, setDisplayError] = useState('')
-  const [savingRisk, setSavingRisk] = useState(false)
-  const [riskError, setRiskError] = useState('')
+  const layers = useLocalList<Layer>('gate')
+  const [hidden, hide] = useState(() => {
+    try { return localStorage.getItem('fractal.hideGateAmounts.v1') === '1' } catch { return false }
+  })
+  function toggleAmounts() {
+    hide(!hidden)
+    try { localStorage.setItem('fractal.hideGateAmounts.v1', hidden ? '0' : '1') } catch { /* Session only. */ }
+  }
   const [refresh, tick] = useState(0)
   const [refreshing, setRefreshing] = useState(false)
   useEffect(() => {
@@ -54,25 +48,6 @@ export function useExchange(enabled: boolean) {
     let active = true,
       timer: number | undefined,
       request: AbortController | undefined
-    async function readRisk(controller: AbortController) {
-      try {
-        const result = await fetch('/api/exchange/risk', {
-          method: 'POST',
-          cache: 'no-store',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...member, command: { action: 'read' } }),
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4000)]),
-          redirect: 'error',
-        })
-        const risk = result.ok && (await result.json())?.risk
-        if (!active || controller !== request || !isRiskDefault(risk)) return
-        setState((prev) =>
-          prev.data ? { ...prev, data: { ...prev.data, risk: latest(prev.data.risk, risk) } } : prev,
-        )
-      } catch {
-        // Retry on the next poll. Never assume a percentage.
-      }
-    }
     async function poll() {
       if (!active || document.hidden) return
       const controller = new AbortController()
@@ -94,18 +69,8 @@ export function useExchange(enabled: boolean) {
           setState({ status: 'off', issue: res.status === 403 ? 'denied' : 'disabled' })
           delay = 120000
         } else if (res.ok && data?.fresh === true && hasAccountSummary(data)) {
-          setState((prev) => ({
-            status: 'ready',
-            data: {
-              ...data,
-              display: latest<ExchangeDisplay>(prev.data?.display, data.display),
-              risk: latest(prev.data?.risk, isRiskDefault(data.risk) ? data.risk : undefined),
-            },
-          }))
-          // During rollout a snapshot may lack the room preference. Read it
-          // separately without delaying the account, order or position display.
-          if (!isRiskDefault(data.risk)) void readRisk(controller)
-          if (data.trading?.active || data.position || data.orders.length) delay = 3000
+          setState({ status: 'ready', data })
+          if (data.position || data.orders.length) delay = 3000
         } else {
           setState({ status: 'error', problem: syncProblem(res.ok ? 'invalid_data' : data?.reason) })
           delay = 20000
@@ -158,81 +123,27 @@ export function useExchange(enabled: boolean) {
     setRefreshing(true)
     tick((v) => v + 1)
   }
-  async function savePreference(command: ExchangeDisplay | RiskDefault) {
-    const member = getMember()
-    const risk = 'percent' in command
-    const resource = risk ? 'risk' : 'display'
-    const saving = risk ? setSavingRisk : setSavingDisplay
-    const report = risk ? setRiskError : setDisplayError
-    if (!enabled || !member || !state.data || (risk ? savingRisk : savingDisplay)) return
-    saving(true)
-    report('')
-    try {
-      const res = await fetch('/api/exchange/' + resource, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        cache: 'no-store',
-        redirect: 'error',
-        signal: AbortSignal.timeout(8000),
-        body: JSON.stringify({ ...member, command }),
-      })
-      const result = await res.json()
-      const next = getMember()
-      if (next?.room !== member.room || next.key !== member.key) return
-      if (res.status === 403 || result?.error === 'disabled') {
-        setState({ status: 'off', issue: res.status === 403 ? 'denied' : 'disabled' })
-        reload()
-        return
-      }
-      const value = result?.[resource]
-      if (
-        (!res.ok && res.status !== 409) ||
-        !Number.isSafeInteger(value?.revision) ||
-        (risk ? !validRisk(value.percent) : typeof value.visible !== 'boolean')
-      )
-        throw new Error()
-      setState((prev) => {
-        if (!prev.data) return prev
-        const next = latest<ExchangeDisplay | RiskDefault>(prev.data[resource], value)
-        return { ...prev, data: { ...prev.data, [resource]: next } }
-      })
-      if (res.status === 409) report('다른 기기에서 바꾼 최신 설정을 적용했어요.')
-    } catch {
-      report('설정 저장을 확인하지 못했어요. 다시 조회해 주세요.')
-      reload()
-    } finally {
-      saving(false)
-    }
-  }
-  const show = (visible: boolean) => savePreference({ visible, revision: state.data?.display?.revision ?? 0 })
-  const saveRisk = (percent: number) => savePreference({ percent, revision: state.data?.risk?.revision ?? 0 })
-  return {
-    ...state, overlay, show, savingDisplay, displayError, reload, refreshing,
-    saveRisk, savingRisk, riskError,
-  }
+  const overlay = enabled && state.data ? { ...state.data, hidden: layers.values } : undefined
+  return { ...state, overlay, layers, reload, refreshing, hidden, toggleAmounts }
 }
 export type ExchangeView = ReturnType<typeof useExchange>
 
-export function ExchangePanel({ view, trade: saved, synced, onRisk }: {
-  view: ExchangeView
-  trade?: Trade
-  synced: boolean
-  onRisk?: (risk: number) => string
-}) {
+function ExchangePanel({ view }: { view: ExchangeView }) {
   const data = view.data
   if (!data)
     return (
       <div className="ex-panel">
-        <p className="sc-warn">Gate 갱신 지연 · {view.problem || '이전 계좌 수치는 숨겼어요.'}</p>
+        <p className="sc-warn">{view.issue === 'denied' ? '이 차트에는 Gate 조회 권한이 없어요.' :
+          view.issue === 'disabled' ? 'Gate 연결 설정을 확인해 주세요.' :
+          view.status === 'off' ? '계좌를 조회하고 있어요.' : view.problem || 'Gate 갱신 지연 · 이전 계좌 수치는 숨겼어요.'}</p>
         <button onClick={view.reload}>
           <RefreshCw /> 다시 조회
         </button>
       </div>
     )
   const { account, position, orders, fills, history, events } = data
-  const run = data.trading?.active
-  const trade = run && saved && run.plan.id === saved.id ? { ...saved, ...run.plan } : saved
-  const c = trade && comparePlan(data, trade)
+  const guards = orders.filter(protective)
+  const pending = orders.filter(o => !protective(o)).sort((a,b) => orderPrice(b) - orderPrice(a))
   const stop =
     position &&
     orders.filter((o) => o.kind === 'SL' && o.side === (position.side === 'LONG' ? 'SELL' : 'BUY'))
@@ -242,7 +153,6 @@ export function ExchangePanel({ view, trade: saved, synced, onRisk }: {
         <div>
           <strong>Gate · BTCUSDT</strong>
           <small>
-            {data.canTrade ? '실주문 가능' : '읽기 전용'} ·{' '}
             {data.streaming ? '실시간 + 주기 조회' : '주기 조회'} · {time(data.syncedAt)} KST
           </small>
         </div>
@@ -264,14 +174,6 @@ export function ExchangePanel({ view, trade: saved, synced, onRisk }: {
           {usd(account.orderMargin)}
         </small>
       </div>
-      <OrderPanel
-        data={data}
-        trade={trade}
-        reload={view.reload}
-        key={run?.ticket ?? trade?.id}
-        onRisk={onRisk}
-        synced={synced}
-      />
       <div className="ex-card">
         {position ? (
           <>
@@ -301,90 +203,45 @@ export function ExchangePanel({ view, trade: saved, synced, onRisk }: {
         ) : (
           <strong>보유 포지션 없음</strong>
         )}
-        <button
-          className="ex-display"
-          aria-pressed={view.overlay}
-          disabled={view.savingDisplay}
-          onClick={() => view.show(!view.overlay)}
-        >
-          {view.overlay ? <Eye /> : <EyeOff />} 차트에 평단·체결 표시
-        </button>
-        <small role="status">
-          {view.displayError || (view.savingDisplay ? '저장 중…' : '연결된 모든 기기에 함께 적용돼요.')}
-        </small>
       </div>
-      {trade && c && (
-        <div className="ex-card">
-          <strong>단기 비교 · {side(trade.side)}</strong>
-          {c.opposite ? (
-            <p className="sc-warn">실제 포지션 방향이 달라 비교를 보류해요.</p>
-          ) : (
-            <>
-              <div className="ex-row">
-                <span>구간 내 미체결</span>
-                <b>{qty(c.left)} BTC</b>
-              </div>
-              {c.total > 0 && (
-                <>
-                  <div className="ex-row">
-                    <span>전량 체결 시 평단</span>
-                    <b>{usd(c.average)}</b>
-                  </div>
-                  <div className="ex-row">
-                    <span>손절 {usd(trade.sl)} 기준 손실</span>
-                    <b>{usd(c.currentLoss)} USDT</b>
-                  </div>
-                  <div className="ex-row">
-                    <span>전량 체결 시 손실</span>
-                    <b className={c.limit !== null && c.allLoss > c.limit ? 'red' : ''}>
-                      {usd(c.allLoss)} USDT
-                    </b>
-                  </div>
-                </>
-              )}
-              <div className="ex-row">
-                <span>순자산의 {trade.risk}%</span>
-                <b>{usd(c.limit)} USDT</b>
-              </div>
-              <small>
-                같은 방향의 보유분 전체와 매집 구간 내 지정가 잔량을 합산한 추정치예요.
-                수수료·펀딩비·슬리피지는 제외해요.
-              </small>
-            </>
-          )}
+      <div className="ex-card">
+        <div className="ex-row">
+          <b>차트 표시 · 이 기기</b>
+          <button className="ex-mask" onClick={view.toggleAmounts}>
+            {view.hidden ? <EyeOff /> : <Eye />} 상단 금액 {view.hidden ? '표시' : '숨기기'}
+          </button>
         </div>
-      )}
-      {!!data.trading?.journal.length && (
-        <details className="ex-list">
-          <summary>시나리오 매매일지 · {data.trading.journal.length}</summary>
-          {data.trading.journal.map((item) => (
-            <JournalRow key={item.ticket} item={item} />
-          ))}
-        </details>
-      )}
-      <details className="ex-list" open>
-        <summary>활성 주문 · {orders.length}</summary>
-        {orders.map((o) => (
+        <div className="ex-layers">
+          {(Object.keys(layerNames) as Layer[]).map(k =>
+            <button className={'ex-display layer-' + k} key={k}
+              aria-pressed={!view.layers.has(k)} onClick={() => view.layers.change([k], !view.layers.has(k))}>
+              {view.layers.has(k) ? <EyeOff /> : <Eye />}{layerNames[k]}
+            </button>)}
+        </div>
+        <small>겹친 미체결 주문의 가격표를 누르면 개별 잔량을 볼 수 있어요.</small>
+      </div>
+      {([['익절 · 손절', guards], ['미체결 주문', pending]] as const).map(([title, items]) =>
+      <details className="ex-list" open key={title}>
+        <summary>{title} · {items.length}</summary>
+        {!items.length && <small>활성 주문 없음</small>}
+        {items.map((o) => (
           <div className="ex-row" key={o.id}>
             <span>
-              {{ TP: '익절', SL: '손절', REDUCE: '감축', TRIGGER: '조건부', LIMIT: '지정가' }[o.kind]}{' '}
-              {o.side === 'BUY' ? '매수' : o.side === 'SELL' ? '매도' : ''}{' '}
+              <b style={{ color: orderTint(o) }}>{orderName(o, position)}</b>{' '}
               <b>{usd(o.triggerPrice ?? o.price)}</b>
               {o.triggerPrice !== null && (
                 <small>발동 후 {o.price === 0 ? '시장가' : '지정가 ' + usd(o.price)}</small>
               )}
-              {o.triggerPrice !== null && o.orderType && (
-                <small>
-                  {o.orderType} · {o.timeInForce?.toUpperCase()} ·{' '}
-                  {['체결가', '표시가', '지수가'][o.triggerBasis ?? -1] ?? '기준가 미확인'}
-                </small>
-              )}
+              {o.triggerPrice !== null && <small>
+                {['체결가', '표시가', '지수가'][o.triggerBasis ?? -1] ?? '기준가 미확인'}
+                {o.triggerRule === 1 ? ' 이상' : o.triggerRule === 2 ? ' 이하' : ''}
+              </small>}
               {o.filledQuantity > 0 && <small>체결 {qty(o.filledQuantity)} BTC</small>}
             </span>
-            <span>{o.closeAll ? '전량' : qty(o.remainingQuantity) + ' BTC'}</span>
+            <span>{o.closeAll ? '전량 · Entire' : (protective(o) ? 'Partial · ' : '') + qty(o.remainingQuantity) + ' BTC'}</span>
           </div>
         ))}
-      </details>
+      </details>)}
       <details className="ex-list">
         <summary>최근 체결 · {fills.length}</summary>
         {fills.map((f) => (
@@ -428,7 +285,32 @@ export function ExchangePanel({ view, trade: saved, synced, onRisk }: {
           </div>
         ))}
       </details>
-      <small>차트와 미체결 폐기선은 Binance, 실주문과 익절·손절은 Gate 기준이에요.</small>
+      <small>캔들은 Binance, 계좌와 주문 가격은 Gate 기준이에요.</small>
     </div>
   )
+}
+
+export function GatePanel({ view, docked, ratio, close }: {
+  view: ExchangeView; docked: boolean; ratio?: number; close: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const el = dialog.current!
+    if (docked) el.show()
+    else el.showModal()
+    return () => el.close()
+  }, [docked])
+  return <dialog ref={dialog} className={'sc-panel gate-panel' + (docked ? ' sc-docked' : '')}
+    style={docked && ratio ? { width: ratio * 100 + '%' } : undefined}
+    aria-label="Gate" aria-modal={!docked} onCancel={close}
+    onClick={e => { if (!docked && e.target === dialog.current) close() }}>
+    <div className="sc-wrap">
+      <div className="sc-head">
+        <Wallet /><h2>Gate</h2>
+        <span className="sc-sync">{view.data?.readOnly ? '서버 조회 전용' : '조회 전용'}</span>
+        <button onClick={close} aria-label="Gate 닫기">{docked ? <PanelRightClose /> : <X />}</button>
+      </div>
+      <div className="sc-scroll"><ExchangePanel view={view} /></div>
+    </div>
+  </dialog>
 }

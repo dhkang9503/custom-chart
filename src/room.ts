@@ -1,18 +1,13 @@
-import { probeMarket, type Observation, type Backfill } from './watch.ts'
-import { validPlans, type Plan } from './scenario.ts'
+import { readLegacy, validPlans, type Plan } from './scenario.ts'
 import { type Drawing, type View, DAY, SPLIT, START, PAST_END } from './model.ts'
 
 export type Member = { room: string; key: string }
 export type Snapshot = {
   revision: number
-  monitor?: number
-  watchTime?: number
   count: number
-  records?: Observation[]
   drawings: Drawing[]
   plans?: Plan[]
 }
-// A drawing-only save must leave server-owned trade state and monitoring alone.
 // Include an explicit [] when deleting the last plan.
 export function sharedEdits(current: Pick<Snapshot, 'drawings' | 'plans'>, base: Snapshot) {
   const plans = current.plans ?? []
@@ -67,7 +62,7 @@ function postRoom(member: Member, action: string, fields: object = {}) {
     cache: 'no-store',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ room: member.room, key: member.key, action, monitor: 1, ...fields }),
+    body: JSON.stringify({ room: member.room, key: member.key, action, ...fields }),
     signal: AbortSignal.timeout(10000),
   })
 }
@@ -92,9 +87,8 @@ export async function issueInvite(member: Member) {
 
 export async function requestRoom(
   member: Member,
-  action: 'create' | 'join' | 'expireInvite' | 'unlink' | 'read' | 'save' | 'backfill',
+  action: 'create' | 'join' | 'expireInvite' | 'unlink' | 'read' | 'save',
   fields: {
-    backfill?: Backfill
     ticket?: string
     expectedCount?: number
     revision?: number
@@ -123,10 +117,11 @@ export async function requestRoom(
   )
     throw Error('공유 서버에 연결할 수 없어요.')
   const snap = (await result.json()) as Snapshot
+  readLegacy(snap)
   if (
     !Number.isSafeInteger(snap.revision) ||
     !snap.count ||
-    (snap.plans !== undefined && !validPlans(snap.plans, true)) ||
+    (snap.plans !== undefined && !validPlans(snap.plans)) ||
     (action !== 'read' && !Array.isArray(snap.drawings))
   )
     throw Error('공유 서버 응답 오류')
@@ -191,33 +186,4 @@ export function reconcile<T extends { id: string }>(
     else merged.delete(id)
   }
   return Array.from(merged.values())
-}
-
-export async function probeMonitor() {
-  const member = getMember()
-  if (!member) return '공유 차트 연결을 확인해 주세요.'
-  try {
-    const res = await fetch('/api/drawing-room', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...member, action: 'read', checkMarket: true }),
-      signal: AbortSignal.timeout(20000),
-    })
-    const value = await res.json()
-    if (!res.ok) return '공유 서버 점검 실패 · HTTP ' + res.status
-    if (value.monitor !== 1 && value.revision) {
-      const local = await probeMarket(Date.now())
-      return local.ok
-        ? '서버 감시 대기 · 이 기기에서 1분봉과 체결 내역 수신 확인'
-        : '서버 감시 대기 · 기기 시세 확인 실패 · ' + (local.error ?? '데이터 누락')
-    }
-    if (value.ok) return '서버에서 바이낸스 1분봉과 체결 내역 수신 확인'
-    const reason = '서버 ' + (value.error ?? '데이터 누락')
-    const device = await probeMarket(Date.now())
-    return device.ok
-      ? reason + ' · 기기 수신 정상. 앱을 다시 열면 빠진 구간을 확인해요.'
-      : reason + ' · 기기 시세 지연. 확인 전까지 폐기를 보류해요.'
-  } catch {
-    return '서버 시세 확인 실패 · 네트워크 오류'
-  }
 }

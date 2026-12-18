@@ -1,11 +1,13 @@
-import { activeTrade, syncRecords } from './watch.ts'
+import { DrawingManager } from './DrawingManager.tsx'
+import { useLocalList } from './preferences.ts'
 import ScenarioPanel, { type PickTask } from './ScenarioPanel.tsx'
-import { closed, planView, reviewDue, type Plan } from './scenario.ts'
+import { closed, planView, type Plan } from './scenario.ts'
 import { FibResearch } from './FibResearch.tsx'
 import { BoxEditor } from './BoxEditor.tsx'
 import type { Band } from './fibHistory.ts'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
+  Layers,
   Waypoints,
   ChartCandlestick,
   ChartLine,
@@ -90,7 +92,7 @@ import {
   type Period,
   type Mode,
 } from './model.ts'
-import { useExchange } from './ExchangePanel.tsx'
+import { GatePanel, useExchange } from './ExchangePanel.tsx'
 import { ExchangeSummary } from './ExchangeSummary.tsx'
 import { useMarket } from './market.ts'
 import { DockDivider, useScenarioDock } from './scenarioDock.tsx'
@@ -123,7 +125,7 @@ type Setup = { mode: 'sync' | 'map'; points: Anchors; count: number; fixed: numb
 const keyList = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
 
 export default function App() {
-  const { doc, setDoc, status, conflict, choose, count, epoch, records, serverWatch } = useWorkspace()
+  const { doc, setDoc, status, conflict, choose, count, epoch } = useWorkspace()
   const { period, mode, drawings, anchors, magnet } = doc
   const [reload, setReload] = useState(0)
   const feed = useMarket(reload)
@@ -133,27 +135,16 @@ export default function App() {
   const [expanded, setExpanded] = useState<Side>()
   const dock = useScenarioDock()
   const [scenarios, showScenarios] = useState(false)
+  const [gate, showGate] = useState(false)
+  const gateOpen = gate && exchangeEnabled && (!dock.wide || dock.open)
+  const [manager, manage] = useState(false)
+  const hidden = useLocalList('hidden')
+  const locked = useLocalList('locked')
   const [picker, pick] = useState<PickTask>()
   const [spotlight, highlight] = useState<{ id: string; archived: boolean }>()
   const beforePick = useRef<Side | undefined>(undefined)
   const plans = doc.plans ?? []
   const currentPlans = plans.filter((p) => !closed(p))
-  const trade = activeTrade(plans)
-  const reviewAt = trade?.stage === '대기' ? trade.deadline : undefined
-  const due = trade && reviewDue(trade)
-  // Refresh the canvas and panel at the review time even when the feed is idle.
-  const [, refreshReview] = useState(0)
-  useEffect(() => {
-    if (!reviewAt || due) return
-    let timer: number
-    function schedule(at: number) {
-      const delay = at - Date.now()
-      if (delay <= 0) refreshReview((n) => n + 1)
-      else timer = window.setTimeout(() => schedule(at), Math.min(delay, 86400000))
-    }
-    schedule(reviewAt)
-    return () => clearTimeout(timer)
-  }, [reviewAt, due])
   const featured = plans.find((p) => p.id === spotlight?.id && closed(p) === spotlight.archived)
   const shown = featured
     ? [featured]
@@ -196,7 +187,7 @@ export default function App() {
   const recent = feed.data.at(-1)
   const dayOpen = recent && closest(feed.data, bucket(recent.t, DAY))
   const change = recent && dayOpen ? (recent.c / dayOpen.o - 1) * 100 : 0
-  const active = drawings.find((d) => d.id === selected)
+  const active = drawings.find(d => d.id === selected && !locked.has(d.id) && !hidden.has(d.id))
   useEffect(() => {
     if (!active || active.tool !== 'fib' || doc.locked) openResearch(false)
     if (band && band.owner !== active) showBand(undefined)
@@ -244,7 +235,12 @@ export default function App() {
     setSelected(undefined)
     setCursor(undefined)
   }
+  function blocked(next: Drawing[]) {
+    return doc.locked || drawings.some(d => locked.has(d.id) &&
+      JSON.stringify(next.find(v => v.id === d.id)) !== JSON.stringify(d))
+  }
   function commit(next: Drawing[]) {
+    if (blocked(next)) return notify('먼저 작도 잠금을 해제해 주세요.')
     setHistory((old) => [...old.slice(-49), drawings])
     setRedo([])
     patch({ drawings: next })
@@ -256,6 +252,7 @@ export default function App() {
     }
     const list = forward ? redo : history
     if (!list.length) return
+    if (blocked(list.at(-1)!)) return notify('먼저 작도 잠금을 해제해 주세요.')
     const take = forward ? setRedo : setHistory
     const give = forward ? setHistory : setRedo
     take(list.slice(0, -1))
@@ -271,7 +268,7 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (boxEditor || research || (!dock.wide && scenarios && !picker)) return
+      if (manager || boxEditor || research || (!dock.wide && gateOpen) || (!dock.wide && scenarios && !picker)) return
       if (!picker && e.target instanceof HTMLElement &&
           e.target.closest('.sc-panel, input, select, textarea, [contenteditable]')) return
       if (picker) {
@@ -417,9 +414,19 @@ export default function App() {
     }
     setSetup(next)
   }
-  function openPlans() {
+  function openGate() {
     if (dock.wide) {
-      dock.toggle()
+      if (!dock.open || gateOpen) dock.toggle()
+      showGate(!gateOpen)
+    } else {
+      cancel()
+      showGate(true)
+    }
+  }
+  function openPlans() {
+    showGate(false)
+    if (dock.wide) {
+      if (!gateOpen) dock.toggle()
       return
     }
     cancel()
@@ -588,7 +595,7 @@ export default function App() {
       <Chart
         key={side}
         plans={side === 1 ? shown : undefined}
-        exchange={side === 1 && exchange.overlay ? exchange.data : undefined}
+        exchange={side === 1 ? exchange.overlay : undefined}
         focusPlan={
           side === 1 && featured
             ? { title: featured.title, exit: () => highlight(undefined) }
@@ -622,13 +629,14 @@ export default function App() {
         }
         cursor={cursorAt(side)}
         drawings={drawings
-          .filter((d) => d.side === side)
+          .filter((d) => d.side === side && !hidden.has(d.id))
           .map((d) => (handlePreview?.id === d.id ? handlePreview : d))}
         draft={draft?.side === side ? draft : undefined}
         band={band && band.owner === active && active?.side===side && !handlePreview ? band : undefined}
         selected={selected}
         placing={placing}
         locked={doc.locked}
+        lockedIds={locked.values}
         magnet={magnet}
         onView={(view) => patch({ views: linked(side, view) })}
         onCursor={setCursor}
@@ -765,14 +773,14 @@ export default function App() {
           <i />
           {states[feed.status]}
         </button>
-        {exchangeEnabled ? <ExchangeSummary view={exchange} /> : <div className="spacer" />}
+        {exchangeEnabled ? <ExchangeSummary view={exchange} open={gateOpen} toggle={openGate}
+          disabled={!!picker || (!dock.wide && (placing || !!handlePreview))} /> : <div className="spacer" />}
         <button
-          className={'header-action plan-open' + (due ? ' review-due' : '')}
-          title={due ? '시나리오 · 재검토 필요' : '시나리오'}
+          className="header-action plan-open"
+          title="시나리오"
           aria-label="시나리오"
-          aria-description={due ? '단기 시나리오 재검토 필요' : undefined}
           disabled={!!picker || (!dock.wide && (placing || !!handlePreview))}
-          aria-expanded={dock.wide ? dock.open : scenarios}
+          aria-expanded={dock.wide ? dock.open && !gateOpen : scenarios}
           onClick={openPlans}
         >
           <Waypoints />
@@ -1057,6 +1065,11 @@ export default function App() {
         {!picker && (
           <>
             <button
+              className="layer-button" aria-label="작도 관리" title="작도 관리"
+              onClick={() => { cancel(); manage(true) }}>
+              <Layers /><small>관리</small>
+            </button>
+            <button
               className="lock"
               title="작도 잠금"
               aria-label="작도 잠금"
@@ -1094,20 +1107,18 @@ export default function App() {
       </footer>
       </div>
       {dock.open && <DockDivider {...dock} />}
+      {gateOpen && <GatePanel view={exchange} docked={dock.wide} ratio={dock.ratio}
+        close={() => { showGate(false); if (dock.wide) dock.toggle() }} />}
       {(scenarios || dock.wide) && (
         <ScenarioPanel
-          exchange={exchange}
           docked={dock.wide}
-          hiddenDock={dock.wide && !dock.open}
+          hiddenDock={dock.wide && (!dock.open || gateOpen)}
           ratio={dock.ratio}
           onEditorChange={showScenarios}
           shared={shared}
-          serverWatch={serverWatch}
           status={status}
           conflict={conflict}
-          period={period}
           plans={plans}
-          records={records}
           drawings={drawings}
           hidden={doc.hiddenPlans ?? []}
           muted={!!doc.hidePlans}
@@ -1115,12 +1126,7 @@ export default function App() {
             highlight(undefined)
             patch({ hiddenPlans, hidePlans })
           }}
-          save={(next) =>
-            patch({
-              plans: next,
-              ...(shared && serverWatch !== false ? {} : { records: syncRecords(plans, next, records, Date.now()) }),
-            })
-          }
+          save={(plans) => patch({ plans })}
           focus={focusPlan}
           fractal={
             transform(anchors, 0, 'map') ? { anchors, anchorRange: doc.anchorRange } : undefined
@@ -1138,7 +1144,12 @@ export default function App() {
       )}
       {research && active?.tool==='fib' && !doc.locked && <FibResearch d={active} drawings={drawings}
         close={()=>openResearch(false)} show={showBand} current={band} />}
+      {manager && <DrawingManager drawings={drawings} locked={locked} hidden={hidden}
+        globalLock={doc.locked} shared={shared} close={() => manage(false)}
+        name={tool => tools[tool][1]} remove={item => commit(drawings.filter(d => d.id !== item.id))}
+        edit={item => { manage(false); openBoxes(item) }} />}
       {boxEditor && !doc.locked && <BoxEditor
+        locked={locked.values}
         initial={boxEditor} drawings={drawings} bars={feed.data}
         close={() => openBoxes(undefined)}
         save={(next) => {
@@ -1288,9 +1299,8 @@ export default function App() {
                 <button className="option" onClick={()=>setMenu('sharing')}>
                   <Cloud/><span>비공개 작도 공유<small>{shared?status+' · '+count+'/'+ROOM_CAPACITY+' 연결':'개인 차트 · 다른 기기와 연결'}</small></span><ChevronRight/>
                 </button>
-                <button className="option" disabled={doc.locked || !drawings.some(d=>d.tool==='box')}
-                  onClick={() => { cancel(); openBoxes('all') }}>
-                  <Palette/><span>박스 관리<small>색상 · 글씨 · 시작 봉 · 오른쪽 연장</small></span><ChevronRight/>
+                <button className="option" onClick={() => { cancel(); manage(true) }}>
+                  <Layers/><span>작도 관리<small>표시 · 개별 잠금 · 박스 편집 · 삭제</small></span><ChevronRight/>
                 </button>
                 <button className="option" onClick={() => patch({ percent: !doc.percent })}>
                   <Percent />
@@ -1317,7 +1327,7 @@ export default function App() {
                 </button>
                 <button
                   className="option red"
-                  disabled={!drawings.length || doc.locked}
+                  disabled={!drawings.length || doc.locked || drawings.some(d => locked.has(d.id))}
                   onClick={() => setMenu('clear')}
                 >
                   <Trash2 />

@@ -1,6 +1,4 @@
-import { activeTrade, nextCheck, syncRecords } from '../src/watch.ts'
-import { validPlans } from '../src/scenario.ts'
-import { actions, defaultRisk, orderPlan, validRisk } from '../src/exchange.ts'
+import { actions } from '../src/exchange.ts'
 
 const prefix = '/api/exchange/'
 const resources = new Set([
@@ -92,10 +90,9 @@ export async function exchange(request, env) {
   )
     return denied()
   const hook = resource === 'events'
-  const command = ['display', 'risk', 'preview', 'execute', 'manage'].includes(resource)
-  if (!hook && !command && !resources.has(resource)) return response({ error: 'unknown' }, 404)
+  if (!hook && !resources.has(resource)) return response({ error: 'unknown' }, 404)
   const size = Number(request.headers.get('Content-Length'))
-  if (!size || size > (hook ? 16384 : command ? 4096 : 512)) return response({ error: 'size' }, 413)
+  if (!size || size > (hook ? 16384 : 512)) return response({ error: 'size' }, 413)
   if (!hasVpcBinding(env)) return response({ error: 'unavailable' }, 503)
   if (!token.test(env.EXCHANGE_ROOM_ID ?? '') || !(env.PROXY_SECRET?.length >= 32))
     return response({ error: 'disabled' }, 503)
@@ -117,29 +114,6 @@ export async function exchange(request, env) {
   return internal('exchange', {
     key: auth.key,
     resource,
-    command: command ? auth.command : undefined,
-  })
-}
-
-// Independent of drawing revisions and order execution. No account data is stored here.
-const defaultDisplay = { visible: true, revision: 0 }
-const initialRisk = { percent: defaultRisk, revision: 0 }
-export async function setPreference(storage, member, resource, input) {
-  return storage.transaction(async (tx) => {
-    if (!(await tx.get('room'))?.members.includes(member)) return denied()
-    const risk = resource === 'risk'
-    if (risk && input?.action === 'read')
-      return response({ risk: (await tx.get('gate-risk')) ?? initialRisk })
-    const valid = risk ? validRisk(input?.percent) : typeof input?.visible === 'boolean'
-    if (!valid || !Number.isSafeInteger(input.revision) || input.revision < 0)
-      return response({ error: 'invalid' }, 400)
-    const key = risk ? 'gate-risk' : 'gate-display'
-    const current = (await tx.get(key)) ?? (risk ? initialRisk : defaultDisplay)
-    if (current.revision !== input.revision) return response({ [resource]: current }, 409)
-    const revision = current.revision + 1
-    const next = risk ? { percent: input.percent, revision } : { visible: input.visible, revision }
-    await tx.put(key, next)
-    return response({ [resource]: next })
   })
 }
 
@@ -178,7 +152,7 @@ export async function readExchange(storage, env, member, resource) {
   if (!resources.has(resource) || !(await paired())) return denied()
   const path = '/v1/' + resource + '?symbol=BTCUSDT'
   try {
-    const res = await signed(env, 'GET', path, '', 5000)
+    const res = await signed(env, path)
     if (res.status === 401 || res.status === 403) throw new ApiFailure('api_denied')
     if (!res.ok && res.status !== 503) throw new ApiFailure('api_http_' + res.status)
     const data = await res.json().catch(() => null)
@@ -211,19 +185,7 @@ export async function readExchange(storage, env, member, resource) {
       )
         throw new ApiFailure('invalid_data')
       for (const k of ['account', 'position', 'orders', 'fills', 'history']) payload[k] = data[k]
-      payload.display = (await storage.get('gate-display')) ?? defaultDisplay
-      payload.risk = (await storage.get('gate-risk')) ?? initialRisk
-      payload.canTrade = data.enabled === true && tradingConfigured(env)
-      if (data.trading) {
-        payload.trading = data.trading
-        // A fresh preview can follow a reset before the next room alarm.
-        // Release the matching lock only after EC2 confirms its lifecycle.
-        if (!data.trading.active && Array.isArray(data.trading.journal)) {
-          const lock = (await storage.get('room'))?.execution
-          if (lock && data.trading.journal.some((entry) => entry.ticket === lock.ticket))
-            await syncExecution(storage, env, lock)
-        }
-      }
+      payload.readOnly = data.readOnly === true
       payload.events = ((await storage.get('exchange-events')) ?? []).slice(0, 30)
     } else if (resource !== 'health') payload[resource] = data[resource]
     if (!(await paired())) return denied()
@@ -235,27 +197,23 @@ export async function readExchange(storage, env, member, resource) {
   }
 }
 
-const tradingConfigured = (env) =>
-  env.TRADE_SECRET?.length >= 32 && env.TRADE_SECRET !== env.PROXY_SECRET
-
-async function signed(env, method, path, body = '', timeout = 25000) {
+async function signed(env, path) {
   const time = String(Math.floor(Date.now() / 1000))
   const nonce = crypto.randomUUID().replaceAll('-', '')
   const bytes = await crypto.subtle.sign(
     'HMAC',
-    await hmac(method === 'POST' ? env.TRADE_SECRET : env.PROXY_SECRET),
-    message(time, nonce, method, path, body),
+    await hmac(env.PROXY_SECRET),
+    message(time, nonce, 'GET', path),
   )
   const signature = Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join('')
   if (!hasVpcBinding(env)) throw new ApiFailure('vpc_binding')
   let res
   try {
     res = await env.CHART_API.fetch(apiOrigin + path, {
-      method,
-      body: body || undefined,
+      method: 'GET',
       redirect: 'manual',
       cache: 'no-store',
-      signal: AbortSignal.timeout(timeout),
+      signal: AbortSignal.timeout(5000),
       headers: {
         'Content-Type': 'application/json',
         'X-Chart-Time': time,
@@ -272,150 +230,4 @@ async function signed(env, method, path, body = '', timeout = 25000) {
   )
     throw new ApiFailure(res.ok ? 'invalid_data' : 'api_http_' + res.status)
   return res
-}
-
-export function unchanged(a, b) {
-  return a && b && JSON.stringify(orderPlan(a)) === JSON.stringify(orderPlan(b))
-}
-
-export async function tradeCommand(storage, env, member, resource, input) {
-  if (
-    !hasVpcBinding(env) ||
-    !tradingConfigured(env) ||
-    !['preview', 'execute', 'manage'].includes(resource) ||
-    !input ||
-    typeof input !== 'object'
-  )
-    return denied()
-  const args = await storage.transaction(async (tx) => {
-    const room = await tx.get('room')
-    if (!room?.members.includes(member)) return null
-    const t = activeTrade(room.plans ?? [])
-    if (!t) return
-    const { ticket } = input
-    if (resource !== 'preview' && (typeof ticket !== 'string' || !token.test(ticket))) return
-    if (resource === 'manage') {
-      if (room.execution?.ticket !== ticket) return
-      const { action, revision, id, percent, tp, sl } = input
-      if (
-        action === 'protect' &&
-        (!Number.isFinite(tp) ||
-          !Number.isFinite(sl) ||
-          !validPlans(room.plans.map((p) => (p.id === t.id ? { ...p, tp, sl } : p))))
-      )
-        return
-      return { member, ticket, action, revision, id, percent, tp, sl }
-    }
-    if (room.execution || t.stage !== '대기' || !validRisk(t.risk) || !unchanged(t, input.plan)) return
-    const plan = orderPlan(t)
-    if (resource === 'preview') {
-      const { count, leverage, shape } = input.settings ?? {}
-      return { member, plan, settings: { count, leverage, shape } }
-    }
-    const preview = await tx.get('gate-preview-' + member)
-    if (
-      !preview ||
-      preview.ticket !== ticket ||
-      preview.expires <= Date.now() ||
-      !unchanged(t, preview.plan)
-    )
-      return
-    await tx.delete('gate-preview-' + member)
-    // Reserve the plan before EC2 can send the first order. If the response
-    // is lost the alarm reconciles by ticket, never by resending the command.
-    room.execution = { ticket, id: t.id, at: Date.now() }
-    room.records = syncRecords(room.plans, room.plans, room.records ?? [], Date.now())
-    const record = room.records.find((r) => r.id === t.id)
-    record.executing = true
-    delete record.failure
-    room.revision++
-    await tx.put('room', room)
-    await tx.setAlarm(Date.now() + 1500)
-    return { member, plan, ticket }
-  })
-  if (args === null) return denied()
-  if (!args) return response({ error: 'stale' }, 409)
-  try {
-    const result = await signed(env, 'POST', '/v1/' + resource, JSON.stringify(args))
-    const data = await result.json()
-    if (!(await storage.get('room'))?.members.includes(member)) return denied()
-    if (!result.ok) return response({ error: data.error ?? 'uncertain' }, result.status)
-    if (resource === 'preview') {
-      if (
-        !token.test(data.ticket) ||
-        !Number.isSafeInteger(data.expires) ||
-        !data.quote?.orders?.length
-      )
-        throw Error()
-      await storage.put('gate-preview-' + member, {
-        ticket: data.ticket,
-        expires: data.expires,
-        plan: args.plan,
-      })
-      return response({ ticket: data.ticket, expires: data.expires, quote: data.quote })
-    }
-    if (!data.accepted) throw Error()
-    return response({ accepted: true, warning: data.warning, failed: data.failed })
-  } catch {
-    return response({ error: resource === 'preview' ? 'unavailable' : 'uncertain' }, 503)
-  }
-}
-
-// Mirror only the stage and chart levels. No balance, PnL, IDs or quantity is
-// copied to the shared document. EC2 handles cancellation even with no viewers.
-export async function syncExecution(storage, env, lock) {
-  let data
-  try {
-    const res = await signed(env, 'GET', '/v1/lifecycle?ticket=' + lock.ticket)
-    if (res.ok) data = await res.json()
-  } catch {
-    /* retain the lock on connectivity errors */
-  }
-  return storage.transaction(async (tx) => {
-    const room = await tx.get('room')
-    if (room?.execution?.ticket !== lock.ticket) return
-    const now = Date.now()
-    const t = activeTrade(room.plans)
-    const r = room.records.find((v) => v.id === lock.id)
-    const unused = data?.state === 'unused' && now > Math.max(data.expires ?? 0, lock.at + 60000)
-    if (
-      !t ||
-      t.id !== lock.id ||
-      !r ||
-      (!unused && (!['active', 'done'].includes(data?.state) || data.planId !== lock.id))
-    ) {
-      await tx.setAlarm(now + 5000)
-      return
-    }
-    const prev = JSON.stringify(t)
-    if (!unused) {
-      const changed = { ...t, stage: data.stage, tp: data.tp, sl: data.sl }
-      if (!validPlans(room.plans.map((p) => (p.id === t.id ? changed : p)))) {
-        await tx.setAlarm(now + 5000)
-        return
-      }
-      Object.assign(t, changed)
-    }
-    if (unused || data.state === 'done') {
-      delete room.execution
-      delete r.executing
-      if (t.stage === '대기') {
-        if (!unused) {
-          r.cursor = now
-          for (const k of ['touched', 'until', 'nextId', 'failure']) delete r[k]
-        }
-        await tx.setAlarm(nextCheck(r, now))
-      } else {
-        r.ended = data.ended
-        r.cause = t.stage === '폐기' ? '폐기선 도달' : 'Gate 종료'
-        if (data.exit != null) r.exit = data.exit
-        await tx.deleteAlarm()
-      }
-    } else await tx.setAlarm(now + 5000)
-    if (prev !== JSON.stringify(t) || !room.execution) {
-      t.updated = now
-      room.revision++
-      await tx.put('room', room)
-    }
-  })
 }

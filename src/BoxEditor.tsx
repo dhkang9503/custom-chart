@@ -7,6 +7,7 @@ import {
 import './boxes.css'
 
 type Props = {
+  locked: string[]
   initial: 'all' | Drawing
   drawings: Drawing[]
   bars: Candle[]
@@ -21,10 +22,10 @@ function row(original: Drawing) {
   return { original, box: original, start: stamp(boxStart(original)), remove: false }
 }
 
-export function BoxEditor({initial, drawings, bars, close, save}: Props) {
+export function BoxEditor({initial, locked, drawings, bars, close, save}: Props) {
   const dialog = useRef<HTMLDialogElement>(null)
   const [rows, setRows] = useState(() => (initial === 'all'
-    ? drawings.filter(d => d.tool === 'box').sort((a,b) => b.side - a.side || high(b) - high(a))
+    ? drawings.filter(d => d.tool === 'box' && !locked.includes(d.id)).sort((a,b) => b.side - a.side || high(b) - high(a))
     : [initial]).map(row))
   useEffect(() => {
     const el = dialog.current!

@@ -24,10 +24,13 @@ select_release() {
 rollback() {
   trap - ERR
   set +e
-  if [[ -n "$previous" ]]; then
+  if [[ -n "$previous" && -f "$previous/.read-only" ]]; then
     echo "Readiness failed. Restoring the previous release." >&2
     select_release "$previous"
     systemctl --user restart chart-api.service
+  elif [[ -n "$previous" ]]; then
+    echo "No read-only rollback available. Leaving the new release stopped." >&2
+    systemctl --user stop chart-api.service
   else
     systemctl --user disable --now chart-api.service
     rm -f "$root/current" "$unit"
@@ -37,6 +40,7 @@ rollback() {
 }
 set -E
 trap rollback ERR
+: > "$release/.read-only"
 : > "$release/.readiness"
 select_release "$release"
 systemctl --user enable chart-api.service

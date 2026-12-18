@@ -1,5 +1,3 @@
-import type { Trade } from './scenario.ts'
-
 export type Position = {
   side: 'LONG' | 'SHORT'
   quantity: number
@@ -8,7 +6,7 @@ export type Position = {
   marginMode: 'ISOLATED' | 'CROSS'
   unrealizedPnl: number
 }
-type Order = {
+export type Order = {
   id: string
   side: 'BUY' | 'SELL' | null
   kind: 'LIMIT' | 'TRIGGER' | 'REDUCE' | 'TP' | 'SL'
@@ -55,22 +53,8 @@ export const actions = {
   POSITION_CLOSED: '포지션 종료',
 }
 export type ExchangeEvent = { id: string; at: number; type: keyof typeof actions }
-export type ExchangeDisplay = { visible: boolean; revision: number }
-export type RiskDefault = { percent: number; revision: number }
-export const defaultRisk = 3
-export const validRisk = (value: unknown): value is number =>
-  typeof value === 'number' && value >= 0.1 && value <= 5
-export function isRiskDefault(value: unknown): value is RiskDefault {
-  if (!value || typeof value !== 'object') return false
-  const { percent, revision } = value as Partial<RiskDefault>
-  return validRisk(percent) && Number.isSafeInteger(revision) && Number(revision) >= 0
-}
-
 export type ExchangeSnapshot = {
-  display?: ExchangeDisplay
-  risk?: RiskDefault
-  canTrade?: boolean
-  trading?: { active: Run | null; journal: RecordEntry[] }
+  readOnly?: boolean
   account: {
     balance: number
     available: number
@@ -120,6 +104,8 @@ export function hasAccountSummary(data: ExchangeSnapshot | null | undefined) {
     data.syncedAt <= 0 ||
     data.syncedAt > 8.64e15 ||
     !Array.isArray(data.orders) ||
+    !Array.isArray(data.history) ||
+    !Array.isArray(data.fills) ||
     !Array.isArray(data.events)
   ) {
     return false
@@ -146,99 +132,4 @@ export function hasAccountSummary(data: ExchangeSnapshot | null | undefined) {
       Number.isFinite(p.entryPrice) &&
       Number.isFinite(p.unrealizedPnl))
   )
-}
-
-// Only compare a one-way position with a matching plan. Never infer ownership
-// of an order from its price or modify the recorded plan from this estimate.
-export function comparePlan(data: ExchangeSnapshot, trade: Trade) {
-  const { position: pos, orders, account } = data
-  const buy = trade.side === 'LONG'
-  const pending = orders.filter(
-    (o) =>
-      !o.reduceOnly &&
-      o.kind === 'LIMIT' &&
-      o.side === (buy ? 'BUY' : 'SELL') &&
-      o.price >= trade.low &&
-      o.price <= trade.high,
-  )
-  const left = pending.reduce((v, o) => v + o.remainingQuantity, 0)
-  const opposite = pos && pos.side !== trade.side
-  const quantity = opposite ? 0 : (pos?.quantity ?? 0)
-  const total = quantity + left
-  const cost = pending.reduce(
-    (v, o) => v + o.price * o.remainingQuantity,
-    quantity * (pos?.entryPrice ?? 0),
-  )
-  const direction = buy ? 1 : -1
-  const atStop = (cost: number, qty: number) => Math.max(0, direction * (cost - trade.sl * qty))
-  const currentLoss = atStop(quantity * (pos?.entryPrice ?? 0), quantity)
-  const allLoss = atStop(cost, total)
-  const limit = account.equity > 0 ? (account.equity * trade.risk) / 100 : null
-  return {
-    opposite,
-    quantity,
-    total,
-    left,
-    average: total ? cost / total : null,
-    currentLoss,
-    allLoss,
-    limit,
-  }
-}
-
-// Only these fields may affect a live order. Notes and chart drawings remain editable.
-export function orderPlan(t: Trade) {
-  const { id, side, low, high, tp, sl, risk, cancel, trigger, stage } = t
-  return { id, side, low, high, tp, sl, risk, cancel, trigger, stage }
-}
-
-export type GridSettings = { count: number; leverage: number; shape: 'flat' | 'up' | 'down' }
-export type Quote = {
-  orders: { price: string; size: string; quantity: number }[]
-  bestPrice: number
-  immediateCount: number
-  immediateQuantity: number
-  quantity: number
-  average: number
-  margin: number
-  loss: number
-  profit: number
-  equity: number
-  riskLimit: number
-  marginLimit: number
-  mode: 'CROSS' | 'ISOLATED'
-  previousLeverage: number
-  feeBps: number
-  slipBps: number
-}
-export type GuardStatus = 'waiting' | 'checking' | 'confirmed' | 'triggered' | 'unknown' | 'error'
-export type Run = {
-  stage: string
-  pendingClose?: string
-  ticket: string
-  revision: number
-  plan: ReturnType<typeof orderPlan>
-  settings: GridSettings
-  quote: Quote
-  open: string[]
-  held: number
-  protected: boolean
-  protection?: Record<'TP' | 'SL', GuardStatus>
-  guardErrors?: Partial<Record<'TP' | 'SL', string>>
-  retryGuards?: ('TP' | 'SL')[]
-  warning?: string
-  stopping?: string
-  failed: number[]
-}
-export type RecordEntry = {
-  guardErrors?: Run['guardErrors']
-  ticket: string
-  planId: string
-  ended: number
-  cause: string
-  stage: string
-  average: number
-  loss: number
-  profit: number
-  result?: History
 }

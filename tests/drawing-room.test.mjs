@@ -86,7 +86,7 @@ test('the invite client distinguishes a full room, a revoked key and a non-app r
   for (const [result, pattern] of cases) {
     const mock = ctx.mock.method(globalThis, 'fetch', async (path, options) => {
       assert.equal(path, '/api/drawing-room')
-      assert.deepEqual(JSON.parse(options.body), { ...member, action: 'invite', monitor: 1 })
+      assert.deepEqual(JSON.parse(options.body), { ...member, action: 'invite' })
       return result
     })
     await assert.rejects(issueInvite(member), pattern)
@@ -259,6 +259,9 @@ test('box-only edits leave an execution, alarm records and active plan untouched
   room.execution = { id: 'running' }
   room.records = [{ id: 'active', cursor: 1234 }]
   const before = structuredClone(room)
+  assert.deepEqual(await (await send(a, 'read')).json(), {count: 1, revision: 1, drawings: [], plans: []})
+  assert.deepEqual(state(), before)
+  assert.equal((await send(a, 'save', {revision:1, drawings:[x], plans:room.plans})).status, 400)
   const box = { ...x, tool:'box', points:[...x.points,...y.points], boxLabel:'1차 지지', boxTone:'support', extendRight:true }
   const change = sharedEdits({ drawings:[box], plans:structuredClone(room.plans) }, before)
   assert.deepEqual(change, { revision:1, drawings:[box] })
