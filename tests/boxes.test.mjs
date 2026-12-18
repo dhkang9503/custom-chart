@@ -118,3 +118,45 @@ test('Gate hit areas group remaining orders, reserve protection labels and honor
     }
   } finally { delete globalThis.window }
 })
+
+test('compact mode keeps price lines and selection, without invisible order or box tap areas', () => {
+  const labels = [], strokes = []
+  const ctx = new Proxy({
+    measureText: s => ({width: s.length * 6}),
+    fillText: s => labels.push(s),
+    lineTo: (x,y) => strokes.push([x,y]),
+  }, {get:(target,key) => target[key] ?? (() => {})})
+  const co = coords(300,220)
+  const fib = {...old, tool:'fib', id:'fib', extendRight:true,
+    points:[{t:START,p:140},{t:START+12*HOUR,p:60}]}
+  const drawings = [zone, fib, {...fib,id:'other'}]
+  const original = structuredClone(drawings)
+  const exchange = {hidden:[],fills:[],position:{side:'SHORT',entryPrice:110},
+    orders:[{id:'exit',side:'BUY',kind:'TP',triggerPrice:85,closeAll:true}]}
+  function paint(compact,selected,bars=[]) {
+    const orderTags = []
+    strokes.length = labels.length = 0
+    const boxes = render({getContext:()=>ctx}, {
+      co,compact,selected,drawings,step:HOUR,anchors:[],bars,exchange,orderTags,
+    })
+    return {boxes,orderTags}
+  }
+  globalThis.window={devicePixelRatio:1}
+  try {
+    assert.deepEqual(paint(true), {boxes:[],orderTags:[]})
+    for (const p of [85,110,120]) assert.ok(strokes.some(([x,y])=>x===co.w && y===co.y(p)))
+    assert.ok(!labels.some(s=>/Gate|TP|반등/.test(s)))
+    assert.equal(labels.filter(s=>s==='0.618').length,1)
+    paint(true,undefined,[{t:START+19*HOUR,h:130,l:60,o:75,c:105,v:1}])
+    assert.ok(!labels.includes('0.618'))
+    assert.equal(paint(true,'box').boxes.length,1)
+    assert.ok(labels.includes('지지 · 반등 0.236'))
+    paint(true,'fib')
+    assert.ok(labels.some(s=>s.startsWith('0.618  ')))
+    const detail = paint(false)
+    assert.equal(detail.boxes.length,1)
+    assert.equal(detail.orderTags.length,1)
+    assert.ok(labels.some(s=>s.startsWith('TP 전체')))
+    assert.deepEqual(drawings, original)
+  } finally { delete globalThis.window }
+})

@@ -29,6 +29,15 @@ export function orderName(o: Order, position: Position | null) {
 
 export type OrderGroup = { orders: Order[]; high: number; low: number; quantity: number }
 
+// Both the canvas and the compact order strip use the same visible groups.
+export function chartOrders(exchange: Overlay, y: (price: number) => number, height: number) {
+  const groups = groupOrders(exchange.orders.filter(o =>
+    !exchange.hidden.includes(o.kind === 'TP' ? 'tp' : o.kind === 'SL' ? 'sl' : 'open')
+  ), y)
+  return groups.filter(g => protective(g.orders[0]) || (y(g.low) >= 0 && y(g.high) <= height))
+    .sort((a,b) => Number(protective(a.orders[0])) - Number(protective(b.orders[0])))
+}
+
 // Only combine neighboring labels with the same intent. The scale is measured
 // in CSS pixels, so resizing a pane or zooming vertically also recalculates it.
 export function groupOrders(orders: Order[], y: (price: number) => number, gap = 23) {

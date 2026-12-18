@@ -5,7 +5,7 @@ import { closed, planView, type Plan } from './scenario.ts'
 import { FibResearch } from './FibResearch.tsx'
 import { BoxEditor } from './BoxEditor.tsx'
 import type { Band } from './fibHistory.ts'
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import {
   Layers,
   Waypoints,
@@ -124,6 +124,12 @@ type Menu = 'sharing' | 'settings' | 'magnet' | 'clear' | 'mapping' | 'connectio
 type Setup = { mode: 'sync' | 'map'; points: Anchors; count: number; fixed: number }
 const keyList = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
 
+const phone = matchMedia('(max-width: 660px), (orientation: landscape) and (max-height: 550px) and (pointer: coarse)')
+function watchPhone(update: () => void) {
+  phone.addEventListener('change', update)
+  return () => phone.removeEventListener('change', update)
+}
+
 export default function App() {
   const { doc, setDoc, status, conflict, choose, count, epoch } = useWorkspace()
   const { period, mode, drawings, anchors, magnet } = doc
@@ -140,6 +146,9 @@ export default function App() {
   const [manager, manage] = useState(false)
   const hidden = useLocalList('hidden')
   const locked = useLocalList('locked')
+  const labels = useLocalList('mobile')
+  const smallScreen = useSyncExternalStore(watchPhone, () => phone.matches)
+  const compact = smallScreen && !labels.has('detail')
   const [picker, pick] = useState<PickTask>()
   const [spotlight, highlight] = useState<{ id: string; archived: boolean }>()
   const beforePick = useRef<Side | undefined>(undefined)
@@ -594,6 +603,7 @@ export default function App() {
     return (
       <Chart
         key={side}
+        compact={compact}
         plans={side === 1 ? shown : undefined}
         exchange={side === 1 ? exchange.overlay : undefined}
         focusPlan={
@@ -823,6 +833,17 @@ export default function App() {
           ))}
         </div>
         <span className="separator" />
+        {smallScreen && (
+          <button
+            className="compact-toggle"
+            aria-label="차트 간결 보기"
+            aria-pressed={compact}
+            title={compact ? '차트 위에 상세 정보 표시' : '차트 위의 글씨 줄이기'}
+            onClick={() => labels.change(['detail'], compact)}
+          >
+            간결
+          </button>
+        )}
         <button
           aria-label="선 차트"
           title="캔들 / 선 전환"

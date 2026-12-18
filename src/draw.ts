@@ -1,4 +1,4 @@
-import { groupOrders, orderName, orderTint, quantityText, protective, type Overlay, type OrderGroup } from './gateLayers.ts'
+import { chartOrders, orderName, orderTint, quantityText, protective, type Overlay, type OrderGroup } from './gateLayers.ts'
 import { type Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import {
@@ -169,7 +169,7 @@ export function hit(drawings: Drawing[], co: Coords, mouse: XY, selected?: strin
   }
 }
 
-function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step: number) {
+function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step: number, compactBlocks?: Rect[]) {
   const segs = segments(d, co)
   const [a, b] = d.points.map(co.xy)
   const box = d.tool === 'box'
@@ -184,23 +184,19 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
   if (b && d.tool === 'measure') {
     ctx.fillStyle = color + '11'
     ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y)
-    const [start, end] = d.points
-    const delta = end.p - start.p
-    const label =
-      price(delta) +
-      '  ' +
-      percent((delta / start.p) * 100) +
-      '  ·  ' +
-      Math.abs(Math.round((end.t - start.t) / step)) +
-      '봉'
-    chip(
-      ctx,
-      label,
-      clamp((a.x + b.x) / 2, 105, co.w - 105),
-      clamp(Math.min(a.y, b.y) - 14, 12, co.h - 12),
-      '#23475b' + alpha,
-      ink + drawingAlpha.label,
-    )
+    if (!compactBlocks) {
+      const [start, end] = d.points
+      const delta = end.p - start.p
+      const count = Math.abs(Math.round((end.t - start.t) / step))
+      chip(
+        ctx,
+        price(delta) + '  ' + percent((delta / start.p) * 100) + '  ·  ' + count + '봉',
+        clamp((a.x + b.x) / 2, 105, co.w - 105),
+        clamp(Math.min(a.y, b.y) - 14, 12, co.h - 12),
+        '#23475b' + alpha,
+        ink + drawingAlpha.label,
+      )
+    }
     line(ctx, a, b, color + alpha, 1, [3, 3])
   }
   if (b && d.tool === 'fib') {
@@ -219,6 +215,23 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
       }
       line(ctx, from, to, tint + alpha, selected ? 1.7 : 1, dash)
       if (available <= 0) continue
+      if (compactBlocks) {
+        // Only put ratios in clear space at the end of a level. Never move
+        // a ratio to a different price to make it fit.
+        if (i === 0 || ratios[i] === 1 || spacing < 58) continue
+        const label = String(ratios[i])
+        const right = Math.min(co.w, end.x) - 4
+        const left = right - ctx.measureText(label).width
+        const top = from.y - 14
+        if (left < lx || top < 0 || from.y > co.h) continue
+        if (compactBlocks.some(b => b.left < right + 2 && b.right > left - 2 &&
+          b.top < from.y + 1 && b.bottom > top - 1)) continue
+        compactBlocks.push({ left, right, top, bottom: from.y })
+        ctx.fillStyle = '#0e131de6'
+        ctx.fillRect(left - 2, top, right - left + 4, 13)
+        text(ctx, label, right, from.y - 7, tint, 'right', 10.5)
+        continue
+      }
       if (spacing < 120 && i % 2 !== 0) continue
       if (spacing < 58 && i !== 0 && i !== 6) continue
       if (spacing < 18 && i === 6) continue
@@ -232,8 +245,8 @@ function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step:
       text(ctx, label, lx, ly, tint + drawingAlpha.label, 'left', 10.5)
     }
   } else {
-    for (const [a, b] of segs) line(ctx, a, b, color + alpha, selected ? 2.1 : 1.45, dash)
-    if (d.tool === 'horizontal')
+    for (const [a, b] of segs) line(ctx, a, b, color + alpha, selected ? 2.1 : compactBlocks ? 1 : 1.45, dash)
+    if (d.tool === 'horizontal' && !compactBlocks)
       chip(ctx, price(d.points[0].p), co.w - 39, a.y, '#315388' + alpha, ink + drawingAlpha.label)
   }
   if (selected && !box) for (const p of d.points) dot(ctx, co.xy(p), ink, 5)
@@ -303,7 +316,8 @@ function compress(bars: Candle[], co: Coords) {
 
 // Scenario guides are separate from hit-tested drawings and their undo stack.
 export type OrderTag = Rect & { group: OrderGroup }
-function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exchange?: Overlay, orderTags?: OrderTag[]) {
+function paintPlans(ctx: Ctx, options: PaintOptions) {
+  const { co, plans = [], preview, exchange, orderTags, compact } = options
   const { w, h } = co
   const occupied: Rect[] = []
   const tags: { label: string; y: number; tint: string; group?: OrderGroup }[] = []
@@ -311,8 +325,8 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
   function guide(p: number, label: string, tint: string, dash: number[] = [5,4]) {
     const y = co.y(p)
     if (y < 0 || y > h) return
-    line(ctx, { x: 0, y }, { x: w, y }, tint + 'c2', 1.35, dash)
-    tags.push({ label: label + ' ' + price(p, Number.isInteger(p) ? 0 : 1), y, tint })
+    line(ctx, { x: 0, y }, { x: w, y }, tint + 'c2', compact ? 1 : 1.35, dash)
+    if (!compact) tags.push({ label: label + ' ' + price(p, Number.isInteger(p) ? 0 : 1), y, tint })
   }
   function path(points: Point[]) {
     let prev: XY | undefined
@@ -345,26 +359,15 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
     const hidden = exchange.hidden ?? []
     // Draw ordinary orders first. When space is tight the last labels (TP/SL
     // and the average entry) win, without moving the underlying price lines.
-    const groups = groupOrders(exchange.orders.filter(o =>
-      !hidden.includes(o.kind === 'TP' ? 'tp' : o.kind === 'SL' ? 'sl' : 'open')
-    ), co.y)
-    groups.sort((a,b) => Number(protective(a.orders[0])) - Number(protective(b.orders[0])))
+    const groups = options.groups ?? chartOrders(exchange, co.y, h)
     for (const group of groups) {
       const { high, low, orders, quantity } = group
       const first = orders[0]
       const guard = protective(first)
       const top = co.y(high), end = co.y(low)
       const outside = end < 0 || top > h
-      if (outside && !guard) continue
       const tint = orderTint(first)
-      const name = orderName(first, pos)
       const multi = orders.length > 1
-      const range = price(high, 1) + (high !== low ? '–' + price(low, 1) : '')
-      const total = multi ? ' ×' + orders.length : ''
-      const amount = !guard && !first.closeAll ? ' · ' + quantityText(quantity) + ' BTC' : ''
-      const arrow = outside ? (end < 0 ? ' ↑' : ' ↓') : ''
-      const y = outside ? (end < 0 ? 11 : h - 11) :
-        (Math.max(0, top) + Math.min(end, h)) / 2
       if (multi && end > top) {
         ctx.fillStyle = tint + '12'
         ctx.fillRect(0, top, w, end - top)
@@ -372,8 +375,16 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
       for (const at of top === end ? [top] : [top, end]) {
         if (at < 0 || at > h) continue
         line(ctx, { x:0, y:at }, { x:w, y:at }, tint + (guard ? 'e0' : 'a5'),
-          guard ? 1.4 : 1, guard ? [7, 4] : [3, 5])
+          guard && !compact ? 1.4 : 1, guard ? [7, 4] : [3, 5])
       }
+      if (compact) continue
+      const name = orderName(first, pos)
+      const range = price(high, 1) + (high !== low ? '–' + price(low, 1) : '')
+      const total = multi ? ' ×' + orders.length : ''
+      const amount = !guard && !first.closeAll ? ' · ' + quantityText(quantity) + ' BTC' : ''
+      const arrow = outside ? (end < 0 ? ' ↑' : ' ↓') : ''
+      const y = outside ? (end < 0 ? 11 : h - 11) :
+        (Math.max(0, top) + Math.min(end, h)) / 2
       ctx.font = '11px ' + typeface
       const base = name + total + ' ' + range + arrow
       const label = ctx.measureText(base + amount).width + 22 <= w ? base + amount : base
@@ -384,7 +395,7 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
       const side = pos.side === 'LONG' ? 'Gate 롱' : 'Gate 숏'
       const tint = '#76d7ff'
       // Each device has its own zoom. Never draw a price line at a clamped price.
-      if (y < 0 || y > h) {
+      if (!compact && (y < 0 || y > h)) {
         tags.push({
           label: side + ' ' + price(pos.entryPrice, 1) + (y < 0 ? ' ↑' : ' ↓'),
           y: y < 0 ? 11 : h - 11,
@@ -425,14 +436,17 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
 
 // Fit labels in the free space between wicks, trade tags and earlier labels.
 // The underlying prices never move, even if a connector is needed.
+function candleBounds(bars: Candle[], co: Coords, step: number) {
+  return bars.map(b => {
+    const x = co.x(b.t), pad = clamp((co.x(b.t + step) - x) * .35, 1, 17) + 3
+    return {left:x-pad, right:x+pad, top:co.y(b.h)-2, bottom:co.y(b.l)+2}
+  })
+}
 function paintBoxLabels(ctx: Ctx, boxes: Drawing[], co: Coords, bars: Candle[], step: number,
   occupied: Rect[], selected?: string) {
   const tags: BoxTag[] = []
   if (!boxes.length || co.h < 24 || co.w < 48) return tags
-  const candles = bars.map(b => {
-    const x = co.x(b.t), pad = clamp((co.x(b.t + step) - x) * .35, 1, 17) + 3
-    return {left:x-pad, right:x+pad, top:co.y(b.h)-2, bottom:co.y(b.l)+2}
-  })
+  const candles = candleBounds(bars, co, step)
   const font = '600 11px system-ui, sans-serif'
   ctx.font = font
   ctx.textAlign = 'left'
@@ -494,6 +508,8 @@ function paintBoxLabels(ctx: Ctx, boxes: Drawing[], co: Coords, bars: Candle[], 
 }
 
 export type PaintOptions = {
+  compact?: boolean
+  groups?: OrderGroup[]
   plans?: Plan[]
   exchange?: Overlay
   orderTags?: OrderTag[]
@@ -563,7 +579,14 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag
   }
   // Paint the bands under the candles so neither body nor wick changes colour.
   const boxes = drawings.filter(d => d.tool === 'box' && d.points.length === 2)
-  for (const d of boxes) paintDrawing(ctx, d, co, d.id === selected, step)
+  const blocks = options.compact ? candleBounds(bars, co, step) : undefined
+  for (const d of boxes) paintDrawing(ctx, d, co, d.id === selected, step, blocks)
+  // At phone scale even a short move can sit under several levels.
+  // Keep passive drawings below the candles and the active tool above.
+  if (blocks) {
+    for (const d of drawings) if (d.tool !== 'box' && d.id !== selected)
+      paintDrawing(ctx, d, co, false, step, blocks)
+  }
   let maxVol = 1,
     high = bars[0],
     low = bars[0]
@@ -640,8 +663,9 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag
       )
     }
   }
-  for (const d of drawings) if (d.tool !== 'box') paintDrawing(ctx, d, co, d.id === selected, step)
-  const occupied = paintPlans(ctx, co, options.plans ?? [], options.preview, options.exchange, options.orderTags)
+  for (const d of drawings) if (d.tool !== 'box' && (!options.compact || d.id === selected))
+    paintDrawing(ctx, d, co, d.id === selected, step)
+  const occupied = paintPlans(ctx, options)
   for (const d of boxes) if (d.id === selected) {
     for (const p of d.points) {
       const pos = co.xy(p)
@@ -649,11 +673,18 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag
       occupied.push({left:pos.x-9,right:pos.x+9,top:pos.y-9,bottom:pos.y+9})
     }
   }
-  const boxTags = paintBoxLabels(ctx, boxes, co, bars, step, occupied, selected)
+  const labelled = options.compact ? boxes.filter(d => d.id === selected) : boxes
+  const boxTags = paintBoxLabels(ctx, labelled, co, bars, step, occupied, selected)
   for (const [i, anchor] of anchors.entries()) {
     const pos = co.xy(anchor)
     line(ctx, { x: pos.x, y: 0 }, { x: pos.x, y: h }, accent + drawingAlpha.normal, 1, [3, 5])
-    dot(ctx, pos, accent, 5)
+    dot(ctx, pos, accent, options.compact ? 3 : 5)
+    if (options.compact) {
+      // A badge just above the pivot can cover the entire latest swing.
+      const y = pos.y < h / 2 ? h - 11 : 11
+      chip(ctx, anchorNames[i + (options.anchorOffset ?? 0)], pos.x, y, '#392c1c', accent)
+      continue
+    }
     chip(
       ctx,
       anchorNames[i + (options.anchorOffset ?? 0)],

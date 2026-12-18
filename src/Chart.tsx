@@ -1,4 +1,4 @@
-import { orderName, orderPrice, orderTint, quantityText, type Overlay } from './gateLayers.ts'
+import { chartOrders, orderName, orderPrice, orderTint, protective, quantityText, type OrderGroup, type Overlay } from './gateLayers.ts'
 import type { Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointer } from 'react'
@@ -38,6 +38,7 @@ export type Cursor = {
   handle?: number
 }
 type Props = {
+  compact: boolean
   plans?: Plan[]
   exchange?: Overlay
   lockedIds: string[]
@@ -93,6 +94,38 @@ function position(event: ReactPointer<HTMLCanvasElement>): XY {
   return { x: event.clientX - rect.left, y: event.clientY - rect.top }
 }
 
+function GateStrip({ exchange, groups, open }: {
+  exchange: Overlay
+  groups: OrderGroup[]
+  open: (ids: string[]) => void
+}) {
+  const pos = exchange.hidden.includes('position') ? null : exchange.position
+  if (!pos && !groups.length) return null
+  // Prioritize exits over entry orders when the strip needs horizontal scrolling.
+  const exits = groups.filter(g => protective(g.orders[0]))
+  const entries = groups.filter(g => !protective(g.orders[0]))
+  return (
+    <div className="gate-strip" role="group" aria-label="Gate 차트 요약">
+      {pos && (
+        <div>
+          <span>{pos.side === 'SHORT' ? '숏' : '롱'} 평단</span>
+          <b>{price(pos.entryPrice, 1)}</b>
+        </div>
+      )}
+      {[...exits, ...entries].map(({ orders, high, low }) => {
+        const first = orders[0]
+        return (
+          <button key={first.id} style={{ color: orderTint(first) }} aria-haspopup="dialog"
+            onClick={() => open(orders.map(o => o.id))}>
+            <span>{orderName(first, exchange.position)}{orders.length > 1 && ' ×' + orders.length}</span>
+            <b>{price(low, 1)}{low !== high && '–' + price(high, 1)}</b>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 export default function Chart(props: Props) {
   const { data, side, step, view, scale, expanded, drawings, draft, cursor, selected, anchors } = props
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -116,6 +149,7 @@ export default function Chart(props: Props) {
   const lastTap = useRef<{ time: number; pos: XY }>({ time: 0, pos: { x: 0, y: 0 } })
   const { w, h } = size
   const co = coordinates(w, h, view, scale, step, props.axis)
+  const groups = props.exchange && chartOrders(props.exchange, co.y, h)
   // Pan and zoom in shared screen time so the finger stays on the same candle
   // even when a gesture crosses a boundary with a different time ratio.
   const timeView = props.axis ? { ...props.axis.view, scale: view.scale } : view
@@ -152,6 +186,8 @@ export default function Chart(props: Props) {
     orderTags.current = []
     boxTags.current = render(canvas.current!, {
       co,
+      compact: props.compact,
+      groups,
       plans: props.plans,
       exchange: props.exchange,
       orderTags: orderTags.current,
@@ -457,6 +493,9 @@ export default function Chart(props: Props) {
           </button>
         )}
       </div>
+      {props.compact && props.exchange && groups && (
+        <GateStrip exchange={props.exchange} groups={groups} open={setDetails} />
+      )}
     </section>
   )
 }

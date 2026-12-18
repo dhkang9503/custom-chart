@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { groupOrders, orderName, orderPrice } from '../src/gateLayers.ts'
+import { chartOrders, groupOrders, orderName, orderPrice } from '../src/gateLayers.ts'
 
 const sells = Array.from({length:30}, (_, i) => ({
   id: String(i), side:'SELL', kind:'LIMIT', price:46470 + i * 10, triggerPrice:null,
@@ -29,4 +29,19 @@ test('sides, reductions and protection remain distinguishable even at the same p
   assert.equal(orderName(entire, short), 'TP 전체')
   assert.equal(orderPrice(tp), 41700)
   assert.equal(orderName(tp, null), 'TP 부분')
+})
+
+test('phone strip and canvas share layer filters, order bounds and off-screen exits', () => {
+  const tp = {...sells[0], id:'tp', kind:'TP', side:'BUY', triggerPrice:42000}
+  const sl = {...tp, id:'sl', kind:'SL', triggerPrice:48000, closeAll:true}
+  const orders = [tp, ...sells, sl]
+  const visible = (hidden, top=47000) => chartOrders({orders, hidden}, p => (top-p)*.1, 100)
+  assert.deepEqual(visible([]).map(g => g.orders.length), [30,1,1])
+  assert.deepEqual(visible(['open','tp']).map(g => g.high), [48000])
+  assert.deepEqual(visible(['sl'], 46000).map(g => g.high), [42000])
+  const [group] = visible(['sl','tp'], 46500)
+  assert.equal(group.high, 46760)
+  assert.equal(group.low, 46470)
+  assert.equal(group.orders.length, 30)
+  assert.deepEqual(visible(['tp','sl','open']), [])
 })
