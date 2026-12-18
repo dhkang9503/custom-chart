@@ -134,6 +134,32 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             self.gate.position(dict(raw, mode="dual_long"))
 
+    async def test_no_execution_paths_or_dynamic_gate_routes(self):
+        async with TestClient(TestServer(application(self.svc))) as c:
+            for action in ('preview', 'manage', 'execute', 'lifecycle'):
+                self.assertEqual((await c.post('/v1/' + action)).status, 404)
+            for route in application(self.svc).router.routes():
+                self.assertEqual(route.method, 'GET')
+        client = Gate(None, 'test', 'fixture')
+        self.assertFalse(hasattr(client, 'request'))
+        for route in ('orders/1', 'positions/ETH_USDT', '../orders', 'orders?status=open'):
+            with self.assertRaises(ValueError):
+                await client.get(route)
+
+    async def test_entire_and_partial_protection(self):
+        for side, size, tp, sl in [('LONG', -80, 1, 2), ('SHORT', 80, 2, 1)]:
+            for kind, rule in [('TP', tp), ('SL', sl)]:
+                t = fixtures('price_orders')[0]
+                t['trigger']['rule'] = rule
+                entire = self.gate.order(t, {'side': side})
+                self.assertTrue(entire['closeAll'])
+                self.assertEqual(entire['kind'], kind)
+                t['initial'].update(size=size, close=False, reduce_only=True)
+                partial = self.gate.order(t, {'side': side})
+                self.assertFalse(partial['closeAll'])
+                self.assertEqual(partial['remainingQuantity'], 0.008)
+                self.assertEqual(partial['kind'], kind)
+
     async def test_pagination_and_decimal_contracts(self):
         class Paged(OfflineGate):
             async def get(self, endpoint, **params):

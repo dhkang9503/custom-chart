@@ -1,15 +1,4 @@
-import {
-  activeTrade,
-  applyResult,
-  checkTrade,
-  legacyResult,
-  missingPages,
-  MINUTE,
-  nextCheck,
-  syncRecords,
-  type Observation,
-} from './watch.ts'
-import { validPlans, type Plan } from './scenario.ts'
+import { readLegacy, validPlans, type Plan } from './scenario.ts'
 import {
   cacheKey,
   focusView,
@@ -48,7 +37,6 @@ export type Workspace = {
   anchors: Anchors
   anchorRange?: AnchorRange
   drawings: Drawing[]
-  records?: Observation[]
   plans?: Plan[]
   hiddenPlans?: string[]
   hidePlans?: boolean
@@ -84,7 +72,7 @@ export function validate(value: unknown): value is Workspace {
   return (
     Object.hasOwn(periods, doc.period) &&
     ['sync', 'map', 'free'].includes(doc.mode) &&
-    (doc.plans === undefined || validPlans(doc.plans, true)) &&
+    (doc.plans === undefined || validPlans(doc.plans)) &&
     Array.isArray(doc.drawings) &&
     doc.drawings.every(
       (d) =>
@@ -127,53 +115,12 @@ export function validate(value: unknown): value is Workspace {
 function load() {
   try {
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null')
+    readLegacy(saved)
     if (validate(saved)) return saved
   } catch {
     /* A missing device store is reported on write. */
   }
   return defaults()
-}
-
-// Replay cached history only in private mode or after a server reply
-// confirms this room has no server-side observer. Never race an alarm.
-function useDeviceWatch(
-  doc: Workspace,
-  setDoc: (next: (prev: Workspace) => Workspace) => void,
-  enabled: boolean,
-) {
-  useEffect(() => {
-    if (!enabled) return
-    const plans = doc.plans ?? []
-    const trade = activeTrade(plans)
-    if (!trade || !validPlans(plans)) return
-    const records = doc.records ?? []
-    const r = records.find((q) => q.id === trade.id)
-    if (!r) {
-      setDoc((prev) => ({ ...prev, records: syncRecords(plans, plans, records, Date.now()) }))
-      return
-    }
-    let stopped = false
-    const timer = setTimeout(
-      async () => {
-        const next = await checkTrade(trade, r, Date.now())
-        if (stopped) return
-        setDoc((prev) =>
-          prev.plans !== plans || prev.records !== records
-            ? prev
-            : {
-                ...prev,
-                plans: shared ? legacyResult(plans, next) : applyResult(plans, next),
-                records: records.map((v) => (v.id === next.id ? next : v)),
-              },
-        )
-      },
-      nextCheck(r, Date.now()) - Date.now(),
-    )
-    return () => {
-      stopped = true
-      clearTimeout(timer)
-    }
-  }, [doc.plans, doc.records, enabled])
 }
 
 function usePersonalWorkspace() {
@@ -220,6 +167,7 @@ function usePersonalWorkspace() {
         choice === 'remote' ||
         (!dirty && !pending.current && remote.revision !== localRev)
       ) {
+        readLegacy(remote.data)
         if (!validate(remote.data)) throw Error()
         previous.current = remote.data
         setDoc(remote.data)
@@ -302,7 +250,6 @@ function usePersonalWorkspace() {
     const timer = setTimeout(push, 900)
     return () => clearTimeout(timer)
   }, [doc])
-  useDeviceWatch(doc, setDoc, true)
   return {
     doc,
     setDoc,
@@ -311,8 +258,6 @@ function usePersonalWorkspace() {
     choose: readCloud,
     epoch: 0,
     count: 0,
-    records: doc.records ?? [],
-    serverWatch: false,
   }
 }
 
@@ -322,6 +267,8 @@ const member = getMember()
 function loadShared() {
   const stored = JSON.parse(localStorage.getItem(cacheKey(member!)) ?? '{}')
   const base: Snapshot = stored.base ?? { revision: 0, drawings: [], count: 1 }
+  readLegacy(base)
+  readLegacy(stored.doc)
   const doc: Workspace = validate(stored.doc) ? stored.doc : defaults()
   if (!validate(stored.doc)) {
     doc.drawings = base.drawings
@@ -338,56 +285,12 @@ function useSharedWorkspace() {
   const [doc, display] = useState(initial)
   const [status, setStatus] = useState('공유 연결 중')
   const [count, setCount] = useState(original.count)
-  const [serverWatch, setServerWatch] = useState<boolean>()
-  const [records, setRecords] = useState<Observation[]>(original.records ?? [])
   const [epoch, setEpoch] = useState(0)
   const [conflict, setConflict] = useState(false)
   const current = useRef(initial)
   const base = useRef(original)
   const remote = useRef<Snapshot | undefined>(undefined)
   const busy = useRef(false)
-  const checking = useRef(false)
-  const retryAfter = useRef(0)
-  async function assist(snap: Snapshot) {
-    const at = snap.watchTime
-    const t = activeTrade(current.current.plans ?? [])
-    const r = t && snap.records?.find((v) => v.id === t.id)
-    if (
-      !at ||
-      !t ||
-      !r?.failure ||
-      r.ended ||
-      checking.current ||
-      at < retryAfter.current ||
-      dirty() ||
-      remote.current ||
-      document.hidden
-    )
-      return
-    const until = Math.floor(r.cursor / MINUTE) * MINUTE + MINUTE
-    if (at < until + 3000) return
-    checking.current = true
-    retryAfter.current = at + 30000
-    try {
-      const backfill = await missingPages(t, r, at)
-      if (
-        !backfill ||
-        stopped.current ||
-        dirty() ||
-        base.current.revision !== snap.revision ||
-        remote.current
-      )
-        return
-      // The normal sync loop reads the result. A simultaneous save or a
-      // second client's replay cannot overwrite the newer room.
-      await requestRoom(member!, 'backfill', { revision: snap.revision, backfill })
-      retryAfter.current = at + 3000
-    } catch {
-      // Keep the server cursor intact. Re-check after the retry delay.
-    } finally {
-      checking.current = false
-    }
-  }
   const stopped = useRef(false)
   const dirty = () =>
     JSON.stringify(current.current.drawings) !== JSON.stringify(base.current.drawings) ||
@@ -421,7 +324,6 @@ function useSharedWorkspace() {
     const mine = current.current.plans ?? []
     const theirs = snap.plans ?? []
     let plans = reconcile(base.current.plans ?? [], mine, theirs, preference)
-    // A concurrent parent deletion and child addition need a coherent version.
     if (plans && !validPlans(plans))
       plans = preference === 'remote' ? theirs : preference === 'local' ? mine : undefined
     if (!items || !plans) {
@@ -440,19 +342,6 @@ function useSharedWorkspace() {
         ...current.current,
         ...(drawingChange ? { drawings: items } : {}),
         ...(planChange ? { plans } : {}),
-        ...(planChange && !snap.monitor && !snap.records
-          ? {
-              records: syncRecords(mine, plans, current.current.records ?? [], Date.now())
-                .map((r) => {
-                  // New on this device, but registered earlier on its peer.
-                  const t = plans.find((v) => v.id === r.id)
-                  if (!t || mine.some((v) => v.id === t.id) || r.ended) return r
-                  const start = Math.min(r.start, t.created)
-                  return { ...r, start, cursor: start }
-                })
-                .filter((r) => !r.ended || r.cause !== '수동 종료'),
-            }
-          : {}),
       }
       display(current.current)
       if (drawingChange) setEpoch((e) => e + 1)
@@ -469,15 +358,6 @@ function useSharedWorkspace() {
         sending ? sharedEdits(current.current, base.current) : { revision: base.current.revision })
       if (stopped.current) return
       setCount(snap.count)
-      if (!sending && !snap.drawings) void assist(snap)
-      setServerWatch(
-        snap.monitor === 1 || !!snap.records || (!!base.current.records?.length && !snap.drawings),
-      )
-      if (snap.drawings) setRecords(snap.records ?? [])
-      else if (snap.records?.length) {
-        const newer = snap.records
-        setRecords((prev) => [...prev.filter((r) => !newer.some((n) => n.id === r.id)), ...newer])
-      }
       if (sending && !concurrent) {
         // A newer local stroke might already be queued behind this acknowledgement.
         base.current = snap
@@ -520,7 +400,6 @@ function useSharedWorkspace() {
     const t = window.setTimeout(sync, 300)
     return () => clearTimeout(t)
   }, [doc.drawings, doc.plans])
-  useDeviceWatch(doc, setDoc, serverWatch === false && !conflict && status === '공유 저장 완료')
   return {
     doc,
     setDoc,
@@ -529,8 +408,6 @@ function useSharedWorkspace() {
     choose,
     epoch,
     count,
-    serverWatch,
-    records: serverWatch === false ? (doc.records ?? []) : records,
   }
 }
 

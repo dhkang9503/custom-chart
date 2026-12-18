@@ -1,9 +1,9 @@
-import type { ExchangeSnapshot } from './exchange.ts'
+import { orderName, orderPrice, orderTint, quantityText, type Overlay } from './gateLayers.ts'
 import type { Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointer } from 'react'
 import { Maximize2, Minimize2, RotateCcw } from 'lucide-react'
-import { axis, bottom, hit, render, type BoxTag } from './draw.ts'
+import { axis, bottom, hit, render, type BoxTag, type OrderTag } from './draw.ts'
 import {
   clamp,
   coordinates,
@@ -39,7 +39,8 @@ export type Cursor = {
 }
 type Props = {
   plans?: Plan[]
-  exchange?: ExchangeSnapshot
+  exchange?: Overlay
+  lockedIds: string[]
   preview?: Point[]
   side: Side
   data: Candle[]
@@ -95,6 +96,16 @@ function position(event: ReactPointer<HTMLCanvasElement>): XY {
 export default function Chart(props: Props) {
   const { data, side, step, view, scale, expanded, drawings, draft, cursor, selected, anchors } = props
   const canvas = useRef<HTMLCanvasElement>(null)
+  const orderTags = useRef<OrderTag[]>([])
+  const [details, setDetails] = useState<string[]>([])
+  const orders = props.exchange?.orders.filter(o => details.includes(o.id))
+    .sort((a,b) => orderPrice(b) - orderPrice(a)) ?? []
+  const dialog = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const el = dialog.current
+    if (el && !el.open) el.showModal()
+    if (details.length && !orders.length) setDetails([])
+  }, [details, orders.length])
   const boxTags = useRef<BoxTag[]>([])
   const [size, setSize] = useState({ w: 1, h: 1 })
   const [editing, setEditing] = useState<Drawing>()
@@ -138,10 +149,12 @@ export default function Chart(props: Props) {
       const next = cursor ? [...draft.points, cursor.point] : draft.points
       active.push({ ...draft, points: next })
     }
+    orderTags.current = []
     boxTags.current = render(canvas.current!, {
       co,
       plans: props.plans,
       exchange: props.exchange,
+      orderTags: orderTags.current,
       preview: props.preview,
       step,
       bars,
@@ -236,7 +249,8 @@ export default function Chart(props: Props) {
       inspect(pos, touch)
       return
     }
-    const target = hit(drawings, co, pos, selected, boxTags.current)
+    const editable = drawings.filter(d => !props.lockedIds.includes(d.id))
+    const target = hit(editable, co, pos, selected, boxTags.current.filter(t => !props.lockedIds.includes(t.id)))
     if (target && !props.locked && target.d.id === selected) {
       if (touch && target.index >= 0) {
         const point = target.d.points[target.index]
@@ -324,17 +338,25 @@ export default function Chart(props: Props) {
         props.onCursor()
       }
       if ((g.mode === 'pan' || g.mode === 'scale' || g.tapAction === 'dismiss') && tap) {
-        const last = lastTap.current
-        if (g.start - last.time < 310 && distance(pos, last.pos) < 22) {
-          if (g.mode === 'scale') props.onView({ ...view, scale: undefined })
-          else props.onReset()
-          props.onCursor()
+        const tag = g.mode === 'pan' && orderTags.current.find(t =>
+          pos.x >= t.left && pos.x <= t.right && pos.y >= t.top && pos.y <= t.bottom)
+        if (tag) {
           lastTap.current.time = 0
+          setDetails(tag.group.orders.map(o => o.id))
+          props.onCursor()
         } else {
-          lastTap.current = { time: g.start, pos }
-          props.onSelect(g.target?.d.id)
-          if (g.target || g.tapAction === 'dismiss') props.onCursor()
-          else if (g.mode === 'pan') inspect(pos, event.pointerType !== 'mouse')
+          const last = lastTap.current
+          if (g.start - last.time < 310 && distance(pos, last.pos) < 22) {
+            if (g.mode === 'scale') props.onView({ ...view, scale: undefined })
+            else props.onReset()
+            props.onCursor()
+            lastTap.current.time = 0
+          } else {
+            lastTap.current = { time: g.start, pos }
+            props.onSelect(g.target?.d.id)
+            if (g.target || g.tapAction === 'dismiss') props.onCursor()
+            else if (g.mode === 'pan') inspect(pos, event.pointerType !== 'mouse')
+          }
         }
       }
     }
@@ -408,6 +430,26 @@ export default function Chart(props: Props) {
             if (!gesture.current && e.pointerType === 'mouse') props.onCursor()
           }}
         />
+        {!!orders.length && props.exchange && (
+          <dialog className="box-editor order-detail" aria-label="Gate 주문 상세" ref={dialog}
+            onCancel={() => setDetails([])} onKeyDown={e => e.stopPropagation()}
+            onClick={e => { if (e.target === dialog.current) setDetails([]) }}>
+            <div className="box-head">
+              <h2 style={{ color: orderTint(orders[0]) }}>Gate {orderName(orders[0], props.exchange.position)}</h2>
+              <small>{orders.length}건 · {orders[0].closeAll ? '전량' :
+                quantityText(orders.reduce((sum, o) => sum + o.remainingQuantity, 0)) + ' BTC'}</small>
+              <button onClick={() => setDetails([])} aria-label="주문 상세 닫기">닫기</button>
+            </div>
+            <div className="box-rows">
+              {orders.map(o => <div className="ex-row" key={o.id}>
+                <span>{price(orderPrice(o), 1)} USDT
+                  {o.triggerPrice !== null && <small> 발동 후 {o.price ? '지정가 ' + price(o.price,1) : '시장가'}</small>}
+                </span>
+                <b>{o.closeAll ? '전량' : quantityText(o.remainingQuantity) + ' BTC'}</b>
+              </div>)}
+            </div>
+          </dialog>
+        )}
         {!bars.length && data.length > 0 && (
           <button className="recenter" onClick={props.onReset}>
             <RotateCcw />

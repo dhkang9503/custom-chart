@@ -1,5 +1,5 @@
-import type { ExchangeSnapshot } from './exchange.ts'
-import { metrics, type Plan } from './scenario.ts'
+import { groupOrders, orderName, orderTint, quantityText, protective, type Overlay, type OrderGroup } from './gateLayers.ts'
+import { type Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
 import {
   anchorNames,
@@ -302,13 +302,12 @@ function compress(bars: Candle[], co: Coords) {
 }
 
 // Scenario guides are separate from hit-tested drawings and their undo stack.
-function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exchange?: ExchangeSnapshot) {
+export type OrderTag = Rect & { group: OrderGroup }
+function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exchange?: Overlay, orderTags?: OrderTag[]) {
   const { w, h } = co
   const occupied: Rect[] = []
-  const tags: { label: string; y: number; tint: string }[] = []
-  const purple = '#c0a1ff',
-    gold = '#ffb455',
-    cancelColor = '#b891ff'
+  const tags: { label: string; y: number; tint: string; group?: OrderGroup }[] = []
+  const purple = '#c0a1ff'
   function guide(p: number, label: string, tint: string, dash: number[] = [5,4]) {
     const y = co.y(p)
     if (y < 0 || y > h) return
@@ -337,32 +336,50 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
     }
   }
   for (const p of plans) {
-    if (p.kind === 'macro') {
-      for (const v of p.support) guide(v, '지지', '#8cb7ff', [7, 5])
-      for (const v of p.resistance) guide(v, '저항', purple, [7, 5])
-      path(p.path)
-      continue
-    }
-    const side=p.side==='LONG'?'롱':'숏'
-    if(p.stage!=='진입'){
-      const y=co.y(p.high),end=co.y(p.low)
-      ctx.fillStyle=gold+'18'
-      ctx.fillRect(0,y,w,Math.max(2,end-y))
-      if(p.low===p.high)guide(p.low,side+' 매집',gold)
-      else {
-        guide(p.high,side+' 상단',gold)
-        guide(p.low,side+' 하단',gold)
-      }
-    }
-    guide(metrics(p).entry,p.stage==='진입'?side+' 예상 평단':'예상 평단','#edf3ff',[3,4])
-    guide(p.tp, '익절', up)
-    guide(p.sl, '손절', down)
-    if ((p.stage === '대기' || p.stage === '폐기') && p.cancel)
-      guide(p.cancel, '폐기' + (p.trigger === '이하' ? '↓' : '↑'), cancelColor, [4, 5])
+    for (const v of p.support) guide(v, '지지', '#8cb7ff', [7, 5])
+    for (const v of p.resistance) guide(v, '저항', purple, [7, 5])
+    path(p.path)
   }
   if (exchange) {
     const pos = exchange.position
-    if (pos) {
+    const hidden = exchange.hidden ?? []
+    // Draw ordinary orders first. When space is tight the last labels (TP/SL
+    // and the average entry) win, without moving the underlying price lines.
+    const groups = groupOrders(exchange.orders.filter(o =>
+      !hidden.includes(o.kind === 'TP' ? 'tp' : o.kind === 'SL' ? 'sl' : 'open')
+    ), co.y)
+    groups.sort((a,b) => Number(protective(a.orders[0])) - Number(protective(b.orders[0])))
+    for (const group of groups) {
+      const { high, low, orders, quantity } = group
+      const first = orders[0]
+      const guard = protective(first)
+      const top = co.y(high), end = co.y(low)
+      const outside = end < 0 || top > h
+      if (outside && !guard) continue
+      const tint = orderTint(first)
+      const name = orderName(first, pos)
+      const multi = orders.length > 1
+      const range = price(high, 1) + (high !== low ? '–' + price(low, 1) : '')
+      const total = multi ? ' ×' + orders.length : ''
+      const amount = !guard && !first.closeAll ? ' · ' + quantityText(quantity) + ' BTC' : ''
+      const arrow = outside ? (end < 0 ? ' ↑' : ' ↓') : ''
+      const y = outside ? (end < 0 ? 11 : h - 11) :
+        (Math.max(0, top) + Math.min(end, h)) / 2
+      if (multi && end > top) {
+        ctx.fillStyle = tint + '12'
+        ctx.fillRect(0, top, w, end - top)
+      }
+      for (const at of top === end ? [top] : [top, end]) {
+        if (at < 0 || at > h) continue
+        line(ctx, { x:0, y:at }, { x:w, y:at }, tint + (guard ? 'e0' : 'a5'),
+          guard ? 1.4 : 1, guard ? [7, 4] : [3, 5])
+      }
+      ctx.font = '11px ' + typeface
+      const base = name + total + ' ' + range + arrow
+      const label = ctx.measureText(base + amount).width + 22 <= w ? base + amount : base
+      tags.push({ label, tint, y, group })
+    }
+    if (pos && !hidden.includes('position')) {
       const y = co.y(pos.entryPrice)
       const side = pos.side === 'LONG' ? 'Gate 롱' : 'Gate 숏'
       const tint = '#76d7ff'
@@ -376,7 +393,7 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
       } else guide(pos.entryPrice, side, tint, [8, 3])
     }
     const cells = new Set<string>()
-    for (const f of exchange.fills) {
+    if (!hidden.includes('fills')) for (const f of exchange.fills) {
       const at = co.xy({ t: f.at, p: f.price })
       if (at.x < 0 || at.x > w || at.y < 0 || at.y > h) continue
       const key = [Math.round(at.x / 8), Math.round(at.y / 8), f.side].join('/')
@@ -389,13 +406,15 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
   // Keep the underlying price exact even when tags need to move apart.
   const visible = tags.slice(-Math.max(1, Math.floor(h / 21))).sort((a, b) => a.y - b.y)
   let last = -11
-  for (const [i, { label, y, tint }] of visible.entries()) {
+  for (const [i, { label, y, tint, group }] of visible.entries()) {
     ctx.font = '11px ' + typeface
     const size = Math.min(w - 6, Math.ceil(ctx.measureText(label).width) + 18)
     const at = clamp(y, last + 21, h - 11 - (visible.length - i - 1) * 21)
     last = at
     const right=w-4
-    occupied.push({ left:right-size-4, right:w, top:at-11, bottom:at+11 })
+    const bounds = { left:right-size-4, right:w, top:at-10.5, bottom:at+10.5 }
+    occupied.push(bounds)
+    if (group) orderTags?.push({ ...bounds, group })
     if (Math.abs(y - at) > 2) line(ctx, { x:right-size, y: at }, { x:right-size-12, y }, tint + 'b0')
     chip(ctx, label, right-size/2, at, '#0e1726d6', tint, size)
     ctx.fillStyle = tint
@@ -476,7 +495,8 @@ function paintBoxLabels(ctx: Ctx, boxes: Drawing[], co: Coords, bars: Candle[], 
 
 export type PaintOptions = {
   plans?: Plan[]
-  exchange?: ExchangeSnapshot
+  exchange?: Overlay
+  orderTags?: OrderTag[]
   preview?: Point[]
   step: number
   bars: Candle[]
@@ -621,7 +641,7 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag
     }
   }
   for (const d of drawings) if (d.tool !== 'box') paintDrawing(ctx, d, co, d.id === selected, step)
-  const occupied = paintPlans(ctx, co, options.plans ?? [], options.preview, options.exchange)
+  const occupied = paintPlans(ctx, co, options.plans ?? [], options.preview, options.exchange, options.orderTags)
   for (const d of boxes) if (d.id === selected) {
     for (const p of d.points) {
       const pos = co.xy(p)

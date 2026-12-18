@@ -81,21 +81,16 @@ class Gate:
         self.streaming = False
 
     async def get(self, endpoint, **params):
-        return await self.request("GET", endpoint, **params)
-
-    async def request(self, method, endpoint, body=None, **params):
+        if endpoint not in (READ_ROUTES - {"contracts", "positions"}) | {
+                "contracts/" + CONTRACT, "positions/" + CONTRACT}:
+            raise ValueError("Unsupported Gate resource")
         path, query = PREFIX + endpoint, urlencode(params)
-        payload = b"" if body is None else json.dumps(body, separators=(",", ":"), allow_nan=False).encode()
         stamp = str(int(time.time()))
-        message = "\n".join((method, path, query, hashlib.sha512(payload).hexdigest(), stamp))
+        message = "\n".join(("GET", path, query, hashlib.sha512(b"").hexdigest(), stamp))
         headers = {"KEY": self.key, "Timestamp": stamp, "SIGN": sign(self.secret, message),
                    "X-Gate-Size-Decimal": "1"}
         url = REST + path + ("?" + query if query else "")
-        if method != "GET":
-            headers["Content-Type"] = "application/json"
-            headers["x-gate-exptime"] = str(int(time.time() * 1000) + 5000)
-        async with self.session.request(method, url, data=payload or None, headers=headers,
-                                        allow_redirects=False) as response:
+        async with self.session.get(url, headers=headers, allow_redirects=False) as response:
             if response.status not in (200, 201, 202, 204):
                 try:
                     error = await response.json()
