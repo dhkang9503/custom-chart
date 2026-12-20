@@ -26,7 +26,7 @@ test('channel and trend extensions stay on their slopes and keep the saved point
   assert.ok(!on(toggleExtension(make('line', [a,point(2,120)])), 280, 90))
 })
 
-test('Gate long and short price lines match the last price stroke except for the hue', () => {
+test('Gate entry and full TP/SL match the last price stroke on both sides', () => {
   const strokes = []
   const ctx = new Proxy({
     measureText: t => ({width: t.length*6}),
@@ -37,14 +37,28 @@ test('Gate long and short price lines match the last price stroke except for the
   try {
     for (const side of ['LONG', 'SHORT']) {
       strokes.length = 0
+      const direction = side === 'LONG' ? 1 : -1
+      const exit = {side: direction === 1 ? 'SELL' : 'BUY', closeAll: true, remainingQuantity: 0}
       render({getContext: () => ctx}, {
         co, step: HOUR, anchors: [], drawings: [],
         bars: [{t: a.t, o: 100, c: 102, l: 98, h: 104, v: 1}],
-        exchange: {position: {side, entryPrice: 122}, orders: [], fills: []},
+        exchange: {
+          position: {side, entryPrice: 122, quantity: 1}, fills: [],
+          orders: [
+            {...exit, kind: 'TP', triggerPrice: 122 + direction * 22},
+            {...exit, kind: 'SL', triggerPrice: 122 - direction * 22},
+            {...exit, kind: 'TP', triggerPrice: 122 + direction * 10, closeAll: false, remainingQuantity: 0.5},
+          ],
+        },
       })
       const last = strokes.find(s => s.color === up + 'a0')
       assert.ok(last)
-      assert.deepEqual(strokes.find(s => s.color.startsWith('#76d7ff')), {...last, color: '#76d7ffa0'})
+      for (const tint of ['#76d7ff', '#50e2ac', '#ff7188']) {
+        const color = tint + 'a0'
+        assert.deepEqual(strokes.find(s => s.color === color), {...last, color})
+      }
+      assert.deepEqual(strokes.find(s => s.color === '#50e2ace0'),
+        {color: '#50e2ace0', width: 1.4, dash: [7, 4]})
     }
   } finally { delete globalThis.window }
 })
