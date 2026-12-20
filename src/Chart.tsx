@@ -3,7 +3,9 @@ import { PositionRisk } from './PositionRisk.tsx'
 import { orderName, orderPrice, orderTint, quantityText, type Overlay } from './gateLayers.ts'
 import type { Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
-import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointer } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer } from 'react'
+import { fourHourBars, volumeZones } from './volumeProfile.ts'
+import { VolumeTooltip } from './VolumeLayers.tsx'
 import { Maximize2, Minimize2, RotateCcw } from 'lucide-react'
 import { axis, bottom, hit, render, type BoxTag, type OrderTag } from './draw.ts'
 import {
@@ -29,6 +31,7 @@ import {
   type XY,
   type Scale,
   DAY,
+  HOUR,
 } from './model.ts'
 
 export type Cursor = {
@@ -54,6 +57,9 @@ type Props = {
   axis?: TimeAxis
   scale: Scale
   volume: boolean
+  screenVolume: boolean
+  profileHours?: Candle[]
+  replay?: number
   lineMode: boolean
   base?: number
   ghost?: Candle[]
@@ -127,7 +133,16 @@ export default function Chart(props: Props) {
   function setTimeView(next: View) {
     props.onView(props.axis ? localView(next, props.axis.fromAxis) : next)
   }
-  const bars = visibleBars(data, view, step)
+  const bars = useMemo(() => visibleBars(data, view, step), [data, view, step])
+  const screenZones = useMemo(() => props.screenVolume ? volumeZones(bars, 'screen') : [],
+    [bars, props.screenVolume])
+  const last = bars.at(-1)
+  const cutoff = last ? Math.min(last.t + step, props.replay ?? Date.now(), side === 0 ? PAST_END : Infinity) : 0
+  const fourHourEnd = bucket(cutoff, 4 * HOUR)
+  const majorZones = useMemo(() => props.profileHours && fourHourEnd
+    ? volumeZones(fourHourBars(props.profileHours, fourHourEnd), 'fourHour') : [],
+    [props.profileHours, fourHourEnd])
+  const zones = [...majorZones, ...screenZones]
   const marker = side === 0 ? '#8ba9ff' : '#36cead'
   const start = side === 0 ? START : SPLIT,
     end = side === 0 ? bucket(PAST_END - 1, step) : Date.now()
@@ -163,6 +178,7 @@ export default function Chart(props: Props) {
       preview: props.preview,
       step,
       bars,
+      zones,
       marker,
       anchors,
       band: props.band,
@@ -295,7 +311,10 @@ export default function Chart(props: Props) {
     const pos = position(event)
     const g = gesture.current
     if (!g || !pointers.current.has(event.pointerId)) {
-      if (!g && event.pointerType === 'mouse' && pos.x < w && pos.y < h) inspect(pos)
+        if (!g && event.pointerType === 'mouse') {
+          if (pos.x < w && pos.y < h) inspect(pos)
+          else if (cursor?.raw) props.onCursor()
+        }
       return
     }
     pointers.current.set(event.pointerId, pos)
@@ -439,6 +458,8 @@ export default function Chart(props: Props) {
           }}
         />
         {props.guides && <TradeOverlay guides={props.guides} co={co} bars={bars} step={step} />}
+        {!!zones.length && cursor?.raw && !props.placing && !editing && cursor.handle === undefined &&
+          <VolumeTooltip zones={zones} point={cursor.raw} co={co} />}
         {!!orders.length && props.exchange && (
           <dialog className="box-editor order-detail" aria-label="Gate 주문 상세" ref={dialog}
             onCancel={() => setDetails([])} onKeyDown={e => e.stopPropagation()}

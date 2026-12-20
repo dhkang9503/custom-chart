@@ -147,11 +147,12 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
 type PageState = ReturnType<typeof useJournalPage>
 export type Replay = (i: JournalItem, phase: Stage, at?: number) => void
 
-export function JournalBar({ state, go, now, calculating }: {
+export function JournalBar({ state, go, now, calculating, children }: {
   state: PageState
   go: Replay
   now: () => void
   calculating: boolean
+  children: ReactNode
 }) {
   const { item, phase, layers, setLayer } = state
   const selectedTime = (s: Stage) => (s === phase ? state.replay : undefined)
@@ -185,6 +186,7 @@ export function JournalBar({ state, go, now, calculating }: {
           {layerNames[k]}
         </button>
       ))}
+      {children}
     </div>
   )
 }

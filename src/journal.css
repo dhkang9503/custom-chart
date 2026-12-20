@@ -483,6 +483,47 @@
 .j-time small {
   font-size: 10px;
 }
+.volume-tip {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  background: #0d1521f5;
+  border: 1px solid #37485f;
+  box-shadow: 0 4px 14px #0004;
+  border-radius: 7px;
+  padding: 1px 10px;
+  line-height: 1.5;
+  font-size: 12px;
+}
+.volume-tip > div {
+  padding: 6px 0;
+}
+.volume-tip > div + div {
+  border-top: 1px solid #304057;
+}
+.volume-tip strong {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  font-size: 11px;
+}
+.volume-tip small {
+  font-size: 11px;
+  color: #aebed2;
+}
+@container charts (max-width: 740px) {
+  .desk .j-time .volume-switch svg,
+  .desk .j-time .volume-switch span span {
+    display: none;
+  }
+  .desk .j-time .volume-switch {
+    border-bottom: 2px solid currentColor;
+  }
+  .desk .j-time .volume-switch[aria-pressed='false'] {
+    border-color: transparent;
+    text-decoration: line-through;
+  }
+}
 .trade-guide {
   position: absolute;
   top: 0;
@@ -529,11 +570,15 @@
   text-shadow: 0 1px 3px #080f1c;
   opacity: 0.87;
 }
-.trade-guide > div:has(button:disabled) i {
+.trade-guide > div:has(button:disabled) i:not(.entry) {
   opacity: 0.43;
 }
+.trade-guide > div i.entry {
+  border-top-style: solid;
+  opacity: 0.5;
+}
 .trade-event.entry {
-  color: #90d5ff;
+  color: #ffb547;
 }
 .trade-event.exit {
   color: #ffd182;
@@ -603,7 +648,7 @@
   gap: 8px;
 }
 .calc-prices b {
-  color: #87d3ff;
+  color: #ffb547;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;

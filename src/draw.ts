@@ -1,6 +1,7 @@
 import { groupOrders, orderName, orderTint, quantityText, protective, type Overlay, type OrderGroup } from './gateLayers.ts'
 import { type Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
+import { profiles, type VolumeZone } from './volumeProfile.ts'
 import {
   anchorNames,
   boxCaption,
@@ -400,7 +401,7 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
     if (pos && !hidden.includes('position')) {
       const y = co.y(pos.entryPrice)
       const side = pos.side === 'LONG' ? 'Gate 롱' : 'Gate 숏'
-      const tint = '#76d7ff'
+      const tint = '#ffb547'
       // Each device has its own zoom. Never draw a price line at a clamped price.
       if (y < 0 || y > h) {
         tags.push({
@@ -514,7 +515,33 @@ function paintBoxLabels(ctx: Ctx, boxes: Drawing[], co: Coords, bars: Candle[], 
   return tags
 }
 
+function paintVolumeZones(ctx: Ctx, co: Coords, zones: VolumeZone[]) {
+  for (const zone of zones) {
+    const top = co.y(zone.high), end = co.y(zone.low)
+    if (end < 0 || top > co.h) continue
+    const color = profiles[zone.source].color
+    const height = Math.max(1, end - top)
+    // The strongest, intermediate and remaining shelves use 18%, 12% and 6%.
+    const strength = zone.rank === 1 ? '2e' : zone.rank <= 3 ? '1f' : '0f'
+    ctx.fillStyle = color + strength
+    ctx.fillRect(0, top, co.w, height)
+    // Keep both edge marks visible even where the two profiles overlap.
+    const major = zone.source === 'fourHour'
+    ctx.fillStyle = color + 'bb'
+    ctx.fillRect(major ? 1 : 5, top, 3, height)
+    if (major) {
+      for (const y of [top, end])
+        line(ctx, {x: 0, y}, {x: co.w, y}, color + '58', 1, [8, 5])
+    }
+    if (zone.poc !== undefined) {
+      const y = co.y(zone.poc)
+      line(ctx, {x: 0, y}, {x: co.w, y}, color + 'bf', 1, [2, 4])
+    }
+  }
+}
+
 export type PaintOptions = {
+  zones?: VolumeZone[]
   plans?: Plan[]
   exchange?: Overlay
   orderTags?: OrderTag[]
@@ -570,6 +597,7 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag
   ctx.beginPath()
   ctx.rect(0, 0, w, h)
   ctx.clip()
+  if (options.zones) paintVolumeZones(ctx, co, options.zones)
   if (options.band) {
     const band = options.band
     const x = Math.max(0, co.xy({ t: band.from, p: band.top }).x)

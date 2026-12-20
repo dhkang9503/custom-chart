@@ -1,5 +1,6 @@
 import { DrawingManager } from './DrawingManager.tsx'
 import { useLocalList } from './preferences.ts'
+import { VolumeControls, useVolumeLayers } from './VolumeLayers.tsx'
 import ScenarioPanel, { type PickTask } from './ScenarioPanel.tsx'
 import { closed, planView, type Plan } from './scenario.ts'
 import { FibResearch } from './FibResearch.tsx'
@@ -144,6 +145,7 @@ export default function App() {
   const exchange = useExchange(exchangeEnabled)
   const book = useJournal(journal,exchange.data)
   const page = useJournalPage(book,exchange.data)
+  const volumeLayers = useVolumeLayers(journal)
   const risk = useRisk(exchange.data?.account)
   const {doc,setDoc,status,conflict,choose,epoch} = journal ? book : cycle
   const count = cycle.count
@@ -732,6 +734,9 @@ export default function App() {
         scale={scales[side]}
         expanded={expanded === side}
         volume={doc.volume}
+        screenVolume={volumeLayers.screen}
+        profileHours={volumeLayers.fourHour ? hourly.data : undefined}
+        replay={replay}
         lineMode={doc.lineMode}
         base={base}
         ghost={side === 1 ? ghost : undefined}
@@ -1011,7 +1016,9 @@ export default function App() {
           </div>
         )}
       </div>
-      {journal && <JournalBar state={page} go={go} now={toLive} calculating={calc}/>}
+      {journal && <JournalBar state={page} go={go} now={toLive} calculating={calc}>
+        <VolumeControls layers={volumeLayers} />
+      </JournalBar>}
       {incomplete && (
         <button className="warning" onClick={() => setMenu('connection')}>
           {feed.status === 'gap' ? '일부 봉 누락' : '실시간 연결 끊김'} ·{' '}
@@ -1423,6 +1430,7 @@ export default function App() {
                 <button className="option" onClick={() => { cancel(); manage(true) }}>
                   <Layers/><span>작도 관리<small>표시 · 개별 잠금 · 박스 편집 · 삭제</small></span><ChevronRight/>
                 </button>
+                <VolumeControls layers={volumeLayers} settings />
                 <button className="option" onClick={() => patch({ percent: !doc.percent })}>
                   <Percent />
                   <span>
