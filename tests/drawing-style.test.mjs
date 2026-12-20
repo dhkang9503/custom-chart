@@ -60,11 +60,13 @@ test('channel fill and dashed midpoint follow both visible rails behind the cand
     assert.deepEqual(first.dash, [])
     assert.deepEqual(second.dash, [])
     const alpha = event => parseInt(event.color.slice(7), 16)
+    assert.equal(alpha(fill), 12)
     assert.ok(0 < alpha(fill) && alpha(fill) < alpha(mid) && alpha(mid) <= alpha(first))
     for (const points of [[a,b,c], [b,a,point(8,130)]]) {
       const [area, center] = paint({ ...channel, tone:'violet', extendRight:true, points }, true)
       assert.deepEqual(area.path, [[40,140],[400,50],[400,0],[80,80]])
       assert.deepEqual(center.path, [[60,110],[400,25]])
+      assert.equal(alpha(area), 16)
       assert.ok(alpha(area) < alpha(center))
     }
     assert.equal(paint(make('channel')).filter(e => e.path).length, 1)

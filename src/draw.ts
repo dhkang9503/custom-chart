@@ -174,7 +174,7 @@ function paintChannelBand(ctx: Ctx, d: Drawing, co: Coords, selected: boolean) {
   ctx.lineTo(end.x, end.y)
   ctx.lineTo(c.x, c.y)
   ctx.closePath()
-  ctx.fillStyle = color + (selected ? '20' : '18')
+  ctx.fillStyle = color + (selected ? '10' : '0c')
   ctx.fill()
 
   const midpoint = (p: XY, q: XY) => ({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 })
