@@ -16,6 +16,26 @@ export const orderTint = (o: Order) =>
   o.kind === 'TP' ? '#50e2ac' : o.kind === 'SL' ? '#ff7188' :
   o.side === 'BUY' ? '#ca9aff' : o.side === 'SELL' ? '#ffb25e' : '#c7d1e1'
 
+// Compare both full exits against the same live average and remaining BTC.
+// Trigger prices match the chart labels, including for stop-limit orders.
+export function positionOutlook(position: Position, orders: Order[]) {
+  const { side, entryPrice, quantity } = position
+  const closingSide = side === 'LONG' ? 'SELL' : 'BUY'
+  function estimate(kind: 'TP' | 'SL') {
+    const matches = orders.filter(o => o.kind === kind && o.side === closingSide && o.closeAll)
+    if (matches.length !== 1) return
+    const trigger = orderPrice(matches[0])
+    if (![trigger, entryPrice, quantity].every(n => Number.isFinite(n) && n > 0)) return
+    const pnl = (trigger - entryPrice) * quantity * (side === 'LONG' ? 1 : -1)
+    if (Number.isFinite(pnl)) return { trigger, pnl }
+  }
+  const tp = estimate('TP')
+  const sl = estimate('SL')
+  // A stop at break-even or in profit has no downside to use as the denominator.
+  const ratio = tp && sl && tp.pnl > 0 && sl.pnl < 0 ? tp.pnl / -sl.pnl : undefined
+  return { tp, sl, ratio }
+}
+
 export function orderName(o: Order, position: Position | null) {
   if (!protective(o)) {
     const side = o.side === 'SELL' ? '매도' : o.side === 'BUY' ? '매수' : ''

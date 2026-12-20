@@ -1,4 +1,5 @@
 import { TradeOverlay, type Guides } from './TradeOverlay.tsx'
+import { PositionRisk } from './PositionRisk.tsx'
 import { orderName, orderPrice, orderTint, quantityText, type Overlay } from './gateLayers.ts'
 import type { Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
@@ -43,6 +44,7 @@ type Props = {
   minute?: boolean
   plans?: Plan[]
   exchange?: Overlay
+  hideAmounts?: boolean
   lockedIds: string[]
   preview?: Point[]
   side: Side
@@ -405,6 +407,9 @@ export default function Chart(props: Props) {
           </>
         )}
         <div className="spacer" />
+        {props.exchange?.position && !props.exchange.hidden.some(l => l === 'position' || l === 'tp' || l === 'sl') && (
+          <PositionRisk gate={props.exchange} placement="chart" hideAmounts={props.hideAmounts} />
+        )}
         {view.scale && (
           <button className="auto" onClick={() => props.onView({ ...view, scale: undefined })}>
             자동

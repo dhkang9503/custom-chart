@@ -259,6 +259,22 @@
   font-weight: 600;
   overflow-wrap: anywhere;
 }
+.j-risk {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+.j-risk p:first-child b {
+  font-size: 14px;
+  color: var(--blue);
+}
+.j-risk p span span {
+  color: var(--dim);
+  margin-left: 4px;
+}
+.j-risk small {
+  margin-top: 6px;
+}
 .j-banner {
   padding: 14px 12px;
   border-radius: 10px;
