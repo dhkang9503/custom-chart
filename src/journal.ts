@@ -1,4 +1,4 @@
-import { HOUR, periods, type Drawing, type Period, type View } from './model.ts'
+import { clamp, HOUR, periods, type Drawing, type Period, type View } from './model.ts'
 import { type ExchangeSnapshot, type History } from './exchange.ts'
 import { orderPrice } from './gateLayers.ts'
 import { sizePlan, type RiskPlan } from './risk.ts'
@@ -59,10 +59,12 @@ export function journalView(step: number, at = Date.now(), width = 1000): View {
   return { center: at - span * 0.34, span }
 }
 
-export function phaseTime(item: JournalItem, phase: Stage, now = Date.now()) {
+export function phaseTime(item: JournalItem, phase: Stage, now = Date.now(), holdAt?: number) {
   const end = item.closed?.at ?? now
   const start = Math.min(startAt(item), end)
-  return phase === 'entry' ? start : phase === 'exit' ? end : Math.floor((start + end) / 2)
+  if (phase === 'entry') return start
+  if (phase === 'exit') return end
+  return holdAt ? clamp(holdAt, start, end) : Math.floor((start + end) / 2)
 }
 
 export function currentRecord(items: JournalItem[], snapshot: ExchangeSnapshot) {
@@ -70,6 +72,31 @@ export function currentRecord(items: JournalItem[], snapshot: ExchangeSnapshot) 
   if (!pos) return
   const last = Math.max(0, ...snapshot.history.map((h) => h.at))
   return items.find((i) => !i.closed && i.side === pos.side && i.observed && i.observed.at > last)
+}
+
+// A buy can close a short just after the second recorded in position history.
+// Undo fills in integer BTC units until the one-way position was flat or flipped.
+// If the recent fill window is incomplete, keep the saved start time.
+function openingTime(snapshot: ExchangeSnapshot, lastClose: number) {
+  const pos = snapshot.position
+  if (!pos) return
+  const openingSide = pos.side === 'LONG' ? 'BUY' : 'SELL'
+  const units = (btc: number) => Math.round(btc * 1e8)
+  let remaining = units(pos.quantity)
+  const fills = snapshot.fills.filter((f) => f.at >= lastClose && f.at > 0).sort((a, b) => b.at - a.at)
+  for (const f of fills) {
+    const size = units(f.quantity)
+    if (!Number.isSafeInteger(size) || size <= 0) return
+    if (f.side !== openingSide) {
+      remaining += size
+      continue
+    }
+    const closed = units(f.closedQuantity ?? 0)
+    if (closed >= size) return
+    remaining -= size - closed
+    if (remaining === 0) return f.at
+    if (remaining < 0 || closed > 0) return
+  }
 }
 
 // Match only a trade observed while this position was open. An old unclosed
@@ -83,8 +110,9 @@ export function importGate(book: Book, snapshot: ExchangeSnapshot, period: Perio
   for (const [index, h] of history.entries()) {
     const i = items.findIndex((v) => !v.paper && v.closed?.id === h.id)
     if (i >= 0) {
-      if (!same(items[i].closed, h)) {
-        items[i] = { ...items[i], closed: h }
+      const openedAt = h.openedAt || items[i].openedAt
+      if (items[i].openedAt !== openedAt || !same(items[i].closed, h)) {
+        items[i] = { ...items[i], openedAt, closed: h }
         changed = true
       }
       continue
@@ -119,9 +147,7 @@ export function importGate(book: Book, snapshot: ExchangeSnapshot, period: Perio
     snapshot.syncedAt > Math.max(0, ...items.map((i) => (!i.paper && i.closed ? i.closed.at : 0)))
   ) {
     const last = history.at(-1)?.at ?? 0
-    const first = snapshot.fills
-      .filter((f) => f.at > last && f.side === (pos.side === 'LONG' ? 'BUY' : 'SELL'))
-      .sort((a, b) => a.at - b.at)[0]
+    const first = openingTime(snapshot, last)
     const observed = currentRecord(items, snapshot)
     const protection = (kind: 'TP' | 'SL') => {
       const orders = snapshot.orders.filter(
@@ -133,9 +159,9 @@ export function importGate(book: Book, snapshot: ExchangeSnapshot, period: Perio
     const stop = protection('SL'),
       target = protection('TP')
     if (!observed) {
-      const openedAt = first?.at ?? snapshot.syncedAt
+      const openedAt = first ?? snapshot.syncedAt
       items.push({
-        id: 'open-' + pos.side + '-' + (first?.at ?? last),
+        id: 'open-' + pos.side + '-' + (first ?? last),
         created: openedAt,
         side: pos.side,
         openedAt,
@@ -146,9 +172,12 @@ export function importGate(book: Book, snapshot: ExchangeSnapshot, period: Perio
       changed = true
     } else if (observed.observed) {
       const old = observed.observed
-      if ((!old.stop && stop) || (!old.target && target)) {
+      // The sync clock has second precision. Never move the start to a later scale-in.
+      const repair = first !== undefined && first <= old.at + 999 && first !== observed.openedAt
+      if (repair || (!old.stop && stop) || (!old.target && target)) {
         items[items.indexOf(observed)] = {
           ...observed,
+          ...(repair && { openedAt: first, created: first }),
           observed: { ...old, stop: old.stop ?? stop, target: old.target ?? target },
         }
         changed = true

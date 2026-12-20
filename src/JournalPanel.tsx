@@ -84,8 +84,7 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
   const source = item && planOf(item, items)
   const execution = !!item && (isTrade(item) || !!item.paper) && (phase === 'entry' || phase === 'exit')
   const includeBar = execution && includeExecutionBar
-  const replay =
-    phase && item ? (phase === 'holding' && holdAt ? holdAt : phaseTime(item, phase)) : undefined
+  const replay = phase && item ? phaseTime(item, phase, Date.now(), holdAt) : undefined
   function live() {
     setPhase(undefined)
     setHold(0)
@@ -155,6 +154,7 @@ export function JournalBar({ state, go, now, calculating }: {
   calculating: boolean
 }) {
   const { item, phase, layers, setLayer } = state
+  const selectedTime = (s: Stage) => (s === phase ? state.replay : undefined)
   return (
     <div className="j-time">
       {item && (
@@ -164,10 +164,12 @@ export function JournalBar({ state, go, now, calculating }: {
               key={s}
               aria-pressed={phase === s}
               disabled={!canReview(item, s)}
-              onClick={() => go(item, s)}
+              onClick={() => go(item, s, selectedTime(s))}
             >
               {stages[s]}
-              <small>{s === 'exit' && !item.closed ? '' : localStamp(phaseTime(item, s)).slice(-5)}</small>
+              <small>
+                {s === 'exit' && !item.closed ? '' : localStamp(selectedTime(s) ?? phaseTime(item, s)).slice(-5)}
+              </small>
             </button>
           ))}
           <span className="separator" />
@@ -634,7 +636,7 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
               key={stage}
               aria-pressed={s.phase === stage}
               disabled={!canReview(i, stage)}
-              onClick={() => go(i, stage)}
+              onClick={() => go(i, stage, s.phase === stage ? s.replay : undefined)}
             >
               {stage === 'entry' && !isTrade(i) ? '계획 당시' : stages[stage] + ' 차트'}
             </button>
@@ -667,9 +669,9 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
             type="range"
             min={start}
             max={end}
-            step={Math.min(60000, end - start)}
+            step="any"
             value={s.replay}
-            onChange={(e) => go(i, 'holding', Number(e.target.value))}
+            onChange={(e) => go(i, 'holding', Math.round(e.target.valueAsNumber))}
           />
         )}
       </JournalGroup>
