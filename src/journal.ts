@@ -1,0 +1,254 @@
+import { HOUR, periods, type Drawing, type Period, type View } from './model.ts'
+import { type ExchangeSnapshot, type History } from './exchange.ts'
+import { orderPrice } from './gateLayers.ts'
+import { sizePlan, type RiskPlan } from './risk.ts'
+
+export type Stage = 'entry' | 'holding' | 'exit'
+export type JournalItem = {
+  id: string
+  created: number
+  side: 'LONG' | 'SHORT'
+  period: Period
+  title?: string
+  tags?: string[]
+  thesis?: string
+  invalidation?: string
+  memo?: string
+  review?: string
+  lesson?: string
+  adherence?: '지켰다' | '일부 변경' | '이탈'
+  plan?: RiskPlan
+  snapshot?: Drawing[]
+  // Only an explicit user action connects a saved draft to a Gate trade.
+  planId?: string
+  paper?: boolean
+  archived?: boolean
+  // Gate first observation and final summary are kept apart from editable notes.
+  observed?: { at: number; entry: number; quantity: number; stop?: number; target?: number }
+  openedAt?: number
+  closed?: History
+}
+
+export type Book = { drawings: Drawing[]; items: JournalItem[] }
+export const emptyBook: Book = { drawings: [], items: [] }
+export const isTrade = (i: JournalItem) => !!i.observed || !!i.closed
+export const startAt = (i: JournalItem) => i.openedAt || i.closed?.openedAt || i.created
+export const planOf = (i: JournalItem, items: JournalItem[]) => items.find((p) => p.id === i.planId) ?? i
+export const sideName = (s: JournalItem['side']) => (s === 'LONG' ? '롱' : '숏')
+export const stages = { entry: '진입', holding: '보유', exit: '종료' }
+export const localStamp = (t: number) =>
+  new Date(t + 9 * HOUR).toISOString().slice(5, 16).replace('T', ' ').replace('-', '/')
+export const setupOptions = [
+  '매물대',
+  '피보나치',
+  '프랙탈',
+  '삼각수렴',
+  '돌파',
+  '되돌림',
+  '지지',
+  '저항',
+  '채널',
+  '휩쏘',
+]
+export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+export function journalView(step: number, at = Date.now(), width = 1000): View {
+  const span = step * (width < 640 ? 72 : 144)
+  return { center: at - span * 0.34, span }
+}
+
+export function phaseTime(item: JournalItem, phase: Stage, now = Date.now()) {
+  const end = item.closed?.at ?? now
+  const start = Math.min(startAt(item), end)
+  return phase === 'entry' ? start : phase === 'exit' ? end : Math.floor((start + end) / 2)
+}
+
+export function currentRecord(items: JournalItem[], snapshot: ExchangeSnapshot) {
+  const pos = snapshot.position
+  if (!pos) return
+  const last = Math.max(0, ...snapshot.history.map((h) => h.at))
+  return items.find((i) => !i.closed && i.side === pos.side && i.observed && i.observed.at > last)
+}
+
+// Match only a trade observed while this position was open. An old unclosed
+// record must never absorb a later trade merely because the direction matches.
+export function importGate(book: Book, snapshot: ExchangeSnapshot, period: Period): Book {
+  const items = [...book.items]
+  let changed = false
+  const history = snapshot.history
+    .filter((h) => h.id && Number.isFinite(h.pnl) && h.at > 0 && ['LONG', 'SHORT'].includes(h.side))
+    .sort((a, b) => a.at - b.at)
+  for (const [index, h] of history.entries()) {
+    const i = items.findIndex((v) => !v.paper && v.closed?.id === h.id)
+    if (i >= 0) {
+      if (!same(items[i].closed, h)) {
+        items[i] = { ...items[i], closed: h }
+        changed = true
+      }
+      continue
+    }
+    const previous = history[index - 1]?.at ?? 0
+    const live = items.findIndex(
+      (v) =>
+        !v.closed &&
+        v.observed &&
+        v.side === h.side &&
+        v.observed.at > previous &&
+        v.observed.at <= h.at + 999 &&
+        (h.openedAt
+          ? v.observed.at >= h.openedAt - 999
+          : Math.abs((h.entryPrice ?? 0) - v.observed.entry) < 0.11),
+    )
+    if (live >= 0) items[live] = { ...items[live], openedAt: h.openedAt || items[live].openedAt, closed: h }
+    else
+      items.push({
+        id: 'gate-' + h.side + '-' + h.at + '-' + (h.openedAt || 0),
+        created: h.openedAt || h.at,
+        side: h.side,
+        period: '15m',
+        openedAt: h.openedAt || undefined,
+        closed: h,
+      })
+    changed = true
+  }
+  const pos = snapshot.position
+  if (
+    pos &&
+    snapshot.syncedAt > Math.max(0, ...items.map((i) => (!i.paper && i.closed ? i.closed.at : 0)))
+  ) {
+    const last = history.at(-1)?.at ?? 0
+    const first = snapshot.fills
+      .filter((f) => f.at > last && f.side === (pos.side === 'LONG' ? 'BUY' : 'SELL'))
+      .sort((a, b) => a.at - b.at)[0]
+    const observed = currentRecord(items, snapshot)
+    const protection = (kind: 'TP' | 'SL') => {
+      const orders = snapshot.orders.filter(
+        (o) => o.kind === kind && o.side === (pos.side === 'LONG' ? 'SELL' : 'BUY'),
+      )
+      const order = orders.find((o) => o.closeAll) ?? (orders.length === 1 ? orders[0] : undefined)
+      return order ? orderPrice(order) : undefined
+    }
+    const stop = protection('SL'),
+      target = protection('TP')
+    if (!observed) {
+      const openedAt = first?.at ?? snapshot.syncedAt
+      items.push({
+        id: 'open-' + pos.side + '-' + (first?.at ?? last),
+        created: openedAt,
+        side: pos.side,
+        openedAt,
+        period,
+        observed: { at: snapshot.syncedAt, entry: pos.entryPrice, quantity: pos.quantity, stop, target },
+        snapshot: book.drawings,
+      })
+      changed = true
+    } else if (observed.observed) {
+      const old = observed.observed
+      if ((!old.stop && stop) || (!old.target && target)) {
+        items[items.indexOf(observed)] = {
+          ...observed,
+          observed: { ...old, stop: old.stop ?? stop, target: old.target ?? target },
+        }
+        changed = true
+      }
+    }
+  }
+  return changed ? { ...book, items } : book
+}
+
+// Re-apply automatic imports against the latest room after a simultaneous write.
+// A second browser may have observed the same opening seconds earlier or
+// matched a closing row to an existing journal ID. Never discard edited notes.
+export function pendingNotes(base: JournalItem[], local: JournalItem[]) {
+  const saved = new Set(base.map((i) => i.id))
+  return local.filter(
+    (i) =>
+      saved.has(i.id) ||
+      !isTrade(i) ||
+      i.paper ||
+      i.planId ||
+      i.title ||
+      i.tags?.length ||
+      i.thesis ||
+      i.invalidation ||
+      i.memo ||
+      i.review ||
+      i.lesson ||
+      i.adherence,
+  )
+}
+
+export function metrics(items: JournalItem[]) {
+  const done = items.filter((i) => i.closed)
+  const n = done.length
+  const pnl = done.reduce((sum, i) => sum + i.closed!.pnl, 0)
+  const rated = done.filter((i) => i.adherence)
+  const risks = done.flatMap((i) => {
+    const plan = planOf(i, items).plan
+    const sized = plan && sizePlan(plan)
+    return sized && !('error' in sized) ? [i.closed!.pnl / sized.loss] : []
+  })
+  return {
+    n,
+    pnl,
+    average: n ? pnl / n : null,
+    win: n ? (done.filter((i) => i.closed!.pnl > 0).length * 100) / n : null,
+    fees: done.reduce((s, i) => s + Math.abs(i.closed!.fee ?? 0), 0),
+    funding: done.reduce((s, i) => s + (i.closed!.funding ?? 0), 0),
+    kept: rated.filter((i) => i.adherence === '지켰다').length,
+    rated: rated.length,
+    meanR: risks.length ? risks.reduce((a, b) => a + b, 0) / risks.length : null,
+    measured: risks.length,
+  }
+}
+
+export function isItem(v: JournalItem) {
+  if (
+    !v ||
+    typeof v.id !== 'string' ||
+    !/^[a-zA-Z0-9_-]{1,90}$/.test(v.id) ||
+    !['LONG', 'SHORT'].includes(v.side) ||
+    !Object.hasOwn(periods, v.period) ||
+    typeof v.period !== 'string' ||
+    !(v.created > 0 && Number.isSafeInteger(v.created) && v.created < 1e14)
+  )
+    return false
+  for (const key of ['title', 'thesis', 'invalidation', 'memo', 'review', 'lesson', 'planId'] as const)
+    if (v[key] !== undefined && (typeof v[key] !== 'string' || v[key].length > 4000)) return false
+  if (
+    v.tags !== undefined &&
+    (!Array.isArray(v.tags) ||
+      v.tags.length > 25 ||
+      v.tags.some((t) => typeof t !== 'string' || t.length > 40))
+  )
+    return false
+  if (v.plan !== undefined && (!v.plan || sizePlan(v.plan).side !== v.side)) return false
+  if (v.adherence !== undefined && !['지켰다', '일부 변경', '이탈'].includes(v.adherence)) return false
+  if (v.paper !== undefined && typeof v.paper !== 'boolean') return false
+  if (v.archived !== undefined && typeof v.archived !== 'boolean') return false
+  const timestamp = (n: number) => Number.isSafeInteger(n) && n >= 0 && n < 1e14
+  const number = (n: unknown) => n == null || Number.isFinite(n)
+  if (v.openedAt != null && !timestamp(v.openedAt)) return false
+  const h = v.closed,
+    o = v.observed
+  if (
+    h !== undefined &&
+    (!h ||
+      h.side !== v.side ||
+      typeof h.id !== 'string' ||
+      !timestamp(h.at) ||
+      !timestamp(h.openedAt ?? 0) ||
+      !Number.isFinite(h.pnl) ||
+      ![h.entryPrice, h.exitPrice, h.fee, h.funding, h.quantity].every(number))
+  )
+    return false
+  return (
+    o === undefined ||
+    (!!o &&
+      timestamp(o.at) &&
+      Number.isFinite(o.entry) &&
+      Number.isFinite(o.quantity) &&
+      number(o.stop) &&
+      number(o.target))
+  )
+}

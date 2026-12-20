@@ -16,7 +16,7 @@ import {
 import {
   activeAnchors,
   anchorNames,
-  periods,
+  cyclePeriods as periods,
   price,
   type Drawing,
   type Point,

@@ -56,7 +56,7 @@ export function splitInvite(input: string) {
     throw Error('연결 링크가 올바르지 않아요.')
   return { room, ticket }
 }
-function postRoom(member: Member, action: string, fields: object = {}) {
+export function postRoom(member: Member, action: string, fields: object = {}) {
   return fetch('/api/drawing-room', {
     method: 'POST',
     cache: 'no-store',

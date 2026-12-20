@@ -1,3 +1,4 @@
+import { journal } from './journal.js'
 import { exchange, notify, readExchange } from './exchange.js'
 import { ROOM_CAPACITY } from '../src/roomLimits.ts'
 import { onRequest } from '../functions/api/workspace.js'
@@ -66,6 +67,7 @@ export class DrawingRoom {
       const { key, resource } = await request.json()
       return readExchange(this.storage, this.env, await digest(key), resource)
     }
+    const args = await request.json()
     const {
       action,
       key,
@@ -74,7 +76,7 @@ export class DrawingRoom {
       drawings,
       plans,
       expectedCount,
-    } = await request.json()
+    } = args
     const member = await digest(key)
     // Older clients submit their own ticket. New clients request one without
     // having to generate a second credential in the browser.
@@ -124,6 +126,9 @@ export class DrawingRoom {
       }
       if (!r.members.includes(member)) return notMember()
       switch (action) {
+        case 'journalRead':
+        case 'journalSave':
+          return journal(tx, args, reply)
         case 'read':
         case 'join':
         case 'create':

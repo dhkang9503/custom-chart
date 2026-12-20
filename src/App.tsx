@@ -7,6 +7,7 @@ import { BoxEditor } from './BoxEditor.tsx'
 import type { Band } from './fibHistory.ts'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
+  BookOpen, Calculator, NotebookPen,
   Layers,
   Waypoints,
   ChartCandlestick,
@@ -65,7 +66,7 @@ import {
   fullView,
   opposite,
   pair,
-  periods,
+  cyclePeriods, HOUR, periods,
   pointCount,
   price,
   percent,
@@ -94,12 +95,18 @@ import {
 } from './model.ts'
 import { GatePanel, useExchange } from './ExchangePanel.tsx'
 import { ExchangeSummary } from './ExchangeSummary.tsx'
-import { useMarket } from './market.ts'
+import { useMarket, useMinutes } from './market.ts'
 import { DockDivider, useScenarioDock } from './scenarioDock.tsx'
 import { ROOM_CAPACITY } from './roomLimits.ts'
 import Sharing from './Sharing.tsx'
 import { focusView, invitation } from './room.ts'
 import { shared, personalDrawings, useWorkspace, type Workspace } from './workspace.ts'
+
+import { useJournal } from './useJournal.ts'
+import { JournalPanel, JournalBar, useJournalPage, type Replay } from './JournalPanel.tsx'
+import { CalculatorPanel, useRisk } from './Calculator.tsx'
+import { journalView, phaseTime, type JournalItem } from './journal.ts'
+import { direction, type RiskPlan } from './risk.ts'
 
 const tools = {
   pointer: [MousePointer2, '선택'],
@@ -125,18 +132,35 @@ type Setup = { mode: 'sync' | 'map'; points: Anchors; count: number; fixed: numb
 const keyList = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
 
 export default function App() {
-  const { doc, setDoc, status, conflict, choose, count, epoch } = useWorkspace()
+  const cycle = useWorkspace()
+  const [journal, setJournal] = useState(()=>{
+    try {return localStorage.getItem('chart.desk')==='journal'} catch {return false}
+  })
+  const [calc,calculate] = useState(false)
+  const exchangeEnabled = shared && cycle.status !== '연결 권한 없음'
+  const exchange = useExchange(exchangeEnabled)
+  const book = useJournal(journal,exchange.data)
+  const page = useJournalPage(book,exchange.data)
+  const risk = useRisk(exchange.data?.account)
+  const {doc,setDoc,status,conflict,choose,epoch} = journal ? book : cycle
+  const count = cycle.count
   const { period, mode, drawings, anchors, magnet } = doc
   const [reload, setReload] = useState(0)
-  const feed = useMarket(reload)
-  const exchangeEnabled = shared && status !== '연결 권한 없음'
-  const exchange = useExchange(exchangeEnabled)
+  const step = periods[period]
+  const hourly = useMarket(reload)
+  const minutes = useMinutes(step,doc.views[1],reload)
+  const feed = step<HOUR ? minutes : hourly
+  const replay = journal ? page.replay : undefined
   const [cursor, setCursor] = useState<Cursor>()
-  const [expanded, setExpanded] = useState<Side>()
+  const [cycleExpanded, setExpanded] = useState<Side>()
   const dock = useScenarioDock()
   const [scenarios, showScenarios] = useState(false)
   const [gate, showGate] = useState(false)
-  const gateOpen = gate && exchangeEnabled && (!dock.wide || dock.open)
+  const [journalOpen, showJournal] = useState(false)
+  const gateOpen = !calc && gate && exchangeEnabled && (!dock.wide || dock.open)
+  const showBook = journal && !calc && !gateOpen && (dock.wide ? dock.open : journalOpen)
+  const split = dock.wide && (dock.open || calc)
+  const expanded = journal || (calc && (cycleExpanded===0 || !dock.wide)) ? 1 : cycleExpanded
   const [manager, manage] = useState(false)
   const hidden = useLocalList('hidden')
   const locked = useLocalList('locked')
@@ -182,10 +206,13 @@ export default function App() {
     setSelected(undefined)
   },[epoch])
   const toastTimer = useRef(0)
-  const step = periods[period]
-  const data = useMemo(() => aggregate(feed.data, step), [feed.data, step])
+  const data = useMemo(() => {
+    const all = aggregate(feed.data,step)
+    if (replay) all[1]=all[1].filter(bar=>bar.t+step<=replay)
+    return all
+  }, [feed.data, step,replay])
   const recent = feed.data.at(-1)
-  const dayOpen = recent && closest(feed.data, bucket(recent.t, DAY))
+  const dayOpen = recent && closest(hourly.data, bucket(recent.t, DAY))
   const change = recent && dayOpen ? (recent.c / dayOpen.o - 1) * 100 : 0
   const active = drawings.find(d => d.id === selected && !locked.has(d.id) && !hidden.has(d.id))
   useEffect(() => {
@@ -240,12 +267,15 @@ export default function App() {
       JSON.stringify(next.find(v => v.id === d.id)) !== JSON.stringify(d))
   }
   function commit(next: Drawing[]) {
+    if (journal && (!book.ready || replay || !page.layers.drawings))
+      return notify('최근 차트에서 작도를 켜고 편집해 주세요.')
     if (blocked(next)) return notify('먼저 작도 잠금을 해제해 주세요.')
     setHistory((old) => [...old.slice(-49), drawings])
     setRedo([])
     patch({ drawings: next })
   }
   function undo(forward = false) {
+    if (journal && (replay || !book.ready)) return
     if (draft || setup) {
       cancel()
       return
@@ -268,6 +298,7 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if (e.key==='Escape' && calc) { calculate(false); return }
       if (manager || boxEditor || research || (!dock.wide && gateOpen) || (!dock.wide && scenarios && !picker)) return
       if (!picker && e.target instanceof HTMLElement &&
           e.target.closest('.sc-panel, input, select, textarea, [contenteditable]')) return
@@ -326,6 +357,15 @@ export default function App() {
   function changePeriod(next: Period) {
     if (next === period) return
     const interval = periods[next]
+    if (journal) {
+      const v=views[1]
+      const span=clamp(v.span/step,16,interval<HOUR?1200:3000)*interval
+      const tail=replay ?? Date.now()
+      const center=replay || v.center+v.span/2>=tail-step ? tail-span*.34 : v.center
+      patch({period:next,views:[views[0],{span,center}]})
+      setCursor(undefined)
+      return
+    }
     const adjusted = pair((s) => {
       const full = fullView(s, interval)
       const span = Math.min(full.span, Math.max(16, views[s].span / step) * interval)
@@ -345,6 +385,11 @@ export default function App() {
     setCursor(undefined)
   }
   function reset(side?: Side) {
+    if (journal) {
+      cancel()
+      patch({views:[views[0],journalView(step,replay,window.innerWidth)]})
+      return
+    }
     const next = pair((s) => (side === undefined || side === s ? fullView(s, step) : views[s]))
     if (side === undefined) {
       highlight(undefined)
@@ -414,7 +459,59 @@ export default function App() {
     }
     setSetup(next)
   }
+  function changeDesk(next:boolean) {
+    if (next===journal) return
+    cancel()
+    setHistory([])
+    setRedo([])
+    showScenarios(false)
+    showGate(false)
+    showJournal(false)
+    highlight(undefined)
+    openResearch(false)
+    showBand(undefined)
+    calculate(false)
+    setJournal(next)
+    try {localStorage.setItem('chart.desk',next?'journal':'fractal')} catch { /* This tab only */ }
+  }
+  function openCalculator(plan?:RiskPlan) {
+    cancel()
+    if (plan) risk.load(plan)
+    else risk.open(recent?.c)
+    calculate(true)
+  }
+  function savePlan(plan:RiskPlan) {
+    if (!book.ready || !direction(plan)) return
+    const i:JournalItem={
+      id:crypto.randomUUID(),created:Date.now(),side:direction(plan)!,period,plan,
+      thesis:risk.note.trim(),title:risk.name.trim(),snapshot:book.doc.drawings,
+    }
+    book.save(i)
+    risk.write('')
+    risk.title('')
+    changeDesk(true)
+    calculate(false)
+    showGate(false)
+    showJournal(true)
+    if (dock.wide && !dock.open) dock.toggle()
+    page.show('plan',i)
+    notify('매매일지에 계획을 추가했어요.')
+  }
+  const go:Replay=(i,phase,at)=>{
+    cancel()
+    const time=at ?? phaseTime(i,phase)
+    const tf=page.phase && page.item?.id===i.id ? period : i.period
+    page.setPhase(phase)
+    page.setHold(at ?? 0)
+    patch({period:tf,views:[views[0],journalView(periods[tf],time,window.innerWidth)]})
+  }
+  function toLive() {
+    page.live()
+    cancel()
+    patch({views:[views[0],journalView(step,Date.now(),window.innerWidth)]})
+  }
   function openGate() {
+    calculate(false)
     if (dock.wide) {
       if (!dock.open || gateOpen) dock.toggle()
       showGate(!gateOpen)
@@ -424,6 +521,15 @@ export default function App() {
     }
   }
   function openPlans() {
+    if (calc) {
+      calculate(false)
+      showGate(false)
+      if (dock.wide) {if (!dock.open) dock.toggle()}
+      else if (journal) showJournal(true)
+      else showScenarios(true)
+      return
+    }
+    if (journal && !dock.wide) {showJournal(!journalOpen);return}
     showGate(false)
     if (dock.wide) {
       if (!gateOpen) dock.toggle()
@@ -593,9 +699,14 @@ export default function App() {
     const base = doc.percent ? (used[side][0]?.p ?? data[side][0]?.o) : undefined
     return (
       <Chart
-        key={side}
-        plans={side === 1 ? shown : undefined}
-        exchange={side === 1 ? exchange.overlay : undefined}
+        key={(journal?'journal':'cycle') + side}
+        minute={step<HOUR}
+        plans={side===1 && !journal && !calc ? shown : undefined}
+        guides={side!==1 ? undefined : calc ? {levels:risk.plan,move:risk.move} : journal ? page.markers() : undefined}
+        exchange={side !== 1 || replay || calc ? undefined : journal && exchange.overlay ?
+          {...exchange.overlay, hidden:[...exchange.overlay.hidden.filter(l=>l!=='fills'),
+            ...(!page.layers.fills ? ['fills' as const]:[]),...(!page.layers.prices ? ['tp' as const,'sl' as const]:[])]}
+          :exchange.overlay}
         focusPlan={
           side === 1 && featured
             ? { title: featured.title, exit: () => highlight(undefined) }
@@ -628,14 +739,15 @@ export default function App() {
                 : pivots[side]
         }
         cursor={cursorAt(side)}
-        drawings={drawings
+        drawings={(journal && !page.layers.drawings ? [] : replay ?
+            (page.source?.snapshot ?? page.item?.snapshot ?? []) : drawings)
           .filter((d) => d.side === side && !hidden.has(d.id))
           .map((d) => (handlePreview?.id === d.id ? handlePreview : d))}
         draft={draft?.side === side ? draft : undefined}
         band={band && band.owner === active && active?.side===side && !handlePreview ? band : undefined}
         selected={selected}
         placing={placing}
-        locked={doc.locked}
+        locked={doc.locked || !!replay || (journal && !book.ready)}
         lockedIds={locked.values}
         magnet={magnet}
         onView={(view) => patch({ views: linked(side, view) })}
@@ -645,7 +757,7 @@ export default function App() {
         onSelect={setSelected}
         onEdit={edit}
         onExpand={
-          picker
+          journal || calc || picker
             ? undefined
             : () => {
                 setExpanded(expanded === side ? undefined : side)
@@ -658,6 +770,10 @@ export default function App() {
   }
   function selectTool(next: Tool) {
     cancel()
+    if (journal && next !== 'pointer') {
+      if (replay) {notify('최근을 눌러 복기를 마친 뒤 작도해 주세요.');return}
+      if (!page.layers.drawings) page.layer({...page.layers,drawings:true})
+    }
     if (doc.locked && next !== 'pointer') {
       notify('작도 잠금을 먼저 해제해주세요.')
       return
@@ -745,8 +861,12 @@ export default function App() {
     </nav>
   )
   return (
-    <main>
+    <main className={'desk '+(journal?'journal':'cycle')+(calc?' calc-active':'')}>
       <header>
+        <div className="desk-switch" role="group" aria-label="차트 탭">
+          <button aria-pressed={!journal} disabled={!!picker} onClick={()=>changeDesk(false)}><Layers/>프랙탈</button>
+          <button aria-pressed={journal} disabled={!!picker} onClick={()=>changeDesk(true)}><NotebookPen/>매매일지</button>
+        </div>
         <div className="brand">
           <div className="coin">₿</div>
           <div>
@@ -775,17 +895,19 @@ export default function App() {
         </button>
         {exchangeEnabled ? <ExchangeSummary view={exchange} open={gateOpen} toggle={openGate}
           disabled={!!picker || (!dock.wide && (placing || !!handlePreview))} /> : <div className="spacer" />}
+        <button className="desk-calc" title="계산기" aria-label="계산기" disabled={!!picker}
+          aria-expanded={calc} onClick={()=>calc?calculate(false):openCalculator()}><Calculator/><span>계산기</span></button>
         <button
           className="header-action plan-open"
-          title="시나리오"
-          aria-label="시나리오"
+          title={journal?'매매일지 패널':'시나리오'}
+          aria-label={journal?'매매일지 패널':'시나리오'}
           disabled={!!picker || (!dock.wide && (placing || !!handlePreview))}
-          aria-expanded={dock.wide ? dock.open && !gateOpen : scenarios}
+          aria-expanded={journal ? showBook : !calc && (dock.wide ? dock.open && !gateOpen : scenarios)}
           onClick={openPlans}
         >
-          <Waypoints />
-          <span>시나리오</span>
-          {shown.length > 0 && <b>{shown.length}</b>}
+          {journal?<BookOpen/>:<Waypoints />}
+          <span>{journal?'일지':'시나리오'}</span>
+          {!journal && shown.length > 0 && <b>{shown.length}</b>}
         </button>
         <button
           disabled={!!picker}
@@ -816,7 +938,7 @@ export default function App() {
       </header>
       <nav className="intervals" aria-label="시간 간격">
         <div className="group periods">
-          {keyList(periods).map((p) => (
+          {(journal?keyList(periods):keyList(cyclePeriods)).map((p) => (
             <button key={p} aria-pressed={period === p} onClick={() => changePeriod(p)}>
               {p}
             </button>
@@ -850,15 +972,15 @@ export default function App() {
         </button>
         <div className="spacer" />
         <span className="timezone wide">UTC</span>
-        <button
+        {!journal && <button
           aria-label="차트 배치 변경"
           title="차트 배치 변경"
           onClick={() => patch({ columns: !doc.columns })}
         >
           {doc.columns ? <Rows2 /> : <Columns2 />}
-        </button>
+        </button>}
       </nav>
-      <div className={dock.open ? 'workbench split' : 'workbench'}>
+      <div className={'workbench'+(split?' split':'')+(!dock.wide && (calc || showBook)?' j-stack':'')}>
       <div className="chart-region">
       <div className={'stage ' + (doc.columns && expanded === undefined ? 'columns' : '')}>
         {doc.columns && expanded === undefined && linkControls}
@@ -882,6 +1004,7 @@ export default function App() {
           </div>
         )}
       </div>
+      {journal && !calc && <JournalBar state={page} go={go} now={toLive}/>}
       {incomplete && (
         <button className="warning" onClick={() => setMenu('connection')}>
           {feed.status === 'gap' ? '일부 봉 누락' : '실시간 연결 끊김'} ·{' '}
@@ -1106,13 +1229,17 @@ export default function App() {
         )}
       </footer>
       </div>
-      {dock.open && <DockDivider {...dock} />}
+      {split && <DockDivider {...dock} />}
+      {calc && <CalculatorPanel form={risk} account={exchange.data?.account} quote={recent?.c}
+        ready={book.ready && !book.conflict} wide={dock.wide} ratio={dock.ratio} save={savePlan} close={()=>calculate(false)}/>}
+      {showBook && <JournalPanel journal={book} state={page} gate={exchange.data} go={go} calculator={openCalculator}
+        wide={dock.wide} ratio={dock.ratio} close={dock.wide?dock.toggle:()=>showJournal(false)}/>}
       {gateOpen && <GatePanel view={exchange} docked={dock.wide} ratio={dock.ratio}
         close={() => { showGate(false); if (dock.wide) dock.toggle() }} />}
-      {(scenarios || dock.wide) && (
+      {!journal && (scenarios || dock.wide) && (
         <ScenarioPanel
           docked={dock.wide}
-          hiddenDock={dock.wide && (!dock.open || gateOpen)}
+          hiddenDock={dock.wide && (!dock.open || gateOpen || calc)}
           ratio={dock.ratio}
           onEditorChange={showScenarios}
           shared={shared}
@@ -1276,7 +1403,7 @@ export default function App() {
                 )}
               </>
             )}
-            {menu === 'sharing' && <Sharing key={incoming} incoming={incoming} status={status} count={count} hasItems={!!drawings.length}
+            {menu === 'sharing' && <Sharing key={incoming} incoming={incoming} status={status} count={count} hasItems={!journal && !!drawings.length}
               focus={()=>{
                 cancel()
                 const last=drawings.at(-1)!
@@ -1287,6 +1414,7 @@ export default function App() {
                 setSelected(last.id)
               }}
               add={()=>{
+                if(journal) return notify('프랙탈 탭에서 개인 작도를 복사해 주세요.')
                 const ids=new Set(drawings.map(d=>d.id))
                 const extra=personalDrawings().filter(d=>!ids.has(d.id))
                 if(extra.length)commit([...drawings,...extra])
@@ -1331,7 +1459,7 @@ export default function App() {
                   onClick={() => setMenu('clear')}
                 >
                   <Trash2 />
-                  <span>{shared?'공유 작도 전체 삭제':'작도 전체 삭제'} ({drawings.length})</span>
+                  <span>{journal?'일지 작도 전체 삭제':shared?'공유 작도 전체 삭제':'작도 전체 삭제'} ({drawings.length})</span>
                 </button>
                 <div className="option">
                   <Cloud />
@@ -1366,7 +1494,7 @@ export default function App() {
             )}
             {menu === 'clear' && (
               <>
-                <p>{shared?'모든 연결 기기에 반영돼요. 공유 차트의':'두 차트의'} 작도 {drawings.length}개를 모두 지울까요?</p>
+                <p>{journal?'매매일지 차트의':shared?'모든 연결 기기에 반영돼요. 공유 차트의':'두 차트의'} 작도 {drawings.length}개를 모두 지울까요?</p>
                 <button
                   className="option red"
                   onClick={() => {
@@ -1385,7 +1513,7 @@ export default function App() {
                   <span>
                     Binance BTCUSDT 무기한
                     <small>
-                      {states[feed.status]} · 1시간봉 {feed.data.length.toLocaleString()}개
+                      {states[feed.status]} · {step<HOUR?period:'1H'} {feed.data.length.toLocaleString()}개
                     </small>
                   </span>
                 </div>

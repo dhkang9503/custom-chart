@@ -33,7 +33,8 @@ type Fill = {
   fee: number | null
   at: number
 }
-type History = {
+export type History = {
+  openedAt?: number
   id: string
   side: 'LONG' | 'SHORT'
   at: number
