@@ -25,12 +25,15 @@ import {
   type Stage,
 } from './journal.ts'
 import { price } from './model.ts'
+import { useLocalList } from './preferences.ts'
 import { sizePlan, projectedPnl, type RiskPlan } from './risk.ts'
 import type { ExchangeSnapshot } from './exchange.ts'
 import type { Journal } from './useJournal.ts'
 import type { Guides } from './TradeOverlay.tsx'
 
 const pages = { plan: '진입 근거', review: '복기', stats: '통계' }
+const layerNames = { drawings: '작도', fills: '체결', prices: 'TP/SL' }
+type JournalLayer = keyof typeof layerNames
 type Page = keyof typeof pages
 const keys = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
 const tone = (n: number) => (n >= 0 ? 'green' : 'red')
@@ -55,7 +58,13 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
   const [phase, setPhase] = useState<Stage>()
   const [filter, filterBy] = useState('')
   const [paper, simulate] = useState(false)
-  const [layers, layer] = useState({ drawings: true, fills: true, prices: true })
+  const hidden = useLocalList<JournalLayer>('journal')
+  const layers = {
+    drawings: !hidden.has('drawings'),
+    fills: !hidden.has('fills'),
+    prices: !hidden.has('prices'),
+  }
+  const setLayer = (key: JournalLayer, visible: boolean) => hidden.change([key], !visible)
   const [includeExecutionBar, setIncludeExecutionBar] = useState(true)
   const [holdAt, setHold] = useState(0)
   const items = [...j.items].sort((a, b) => (b.closed?.at ?? b.created) - (a.closed?.at ?? a.created))
@@ -93,7 +102,8 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
     }
     return {
       levels: {
-        entry: layers.fills ? (entry ?? undefined) : undefined,
+        // A plan or simulated entry is a price reference even when fills are hidden.
+        entry: item.paper || !isTrade(item) || layers.fills ? (entry ?? undefined) : undefined,
         stop: layers.prices ? (plan?.stop ?? o?.stop) : undefined,
         target: layers.prices ? (plan?.target ?? o?.target) : undefined,
       },
@@ -119,7 +129,7 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
     includeBar,
     setIncludeExecutionBar,
     layers,
-    layer,
+    setLayer,
     markers,
     setHold,
   }
@@ -133,8 +143,7 @@ export function JournalBar({ state, go, now, calculating }: {
   now: () => void
   calculating: boolean
 }) {
-  const { item, phase, layers, layer } = state
-  const names = { drawings: '작도', fills: '체결', prices: 'TP/SL' }
+  const { item, phase, layers, setLayer } = state
   return (
     <div className="j-time">
       {item && (
@@ -157,10 +166,10 @@ export function JournalBar({ state, go, now, calculating }: {
         최근
       </button>
       <div className="spacer" />
-      {keys(names).filter((k) => !calculating || k === 'drawings').map((k) => (
-        <button key={k} aria-pressed={layers[k]} onClick={() => layer({ ...layers, [k]: !layers[k] })}>
+      {keys(layerNames).filter((k) => !calculating || k === 'drawings').map((k) => (
+        <button key={k} aria-pressed={layers[k]} onClick={() => setLayer(k, !layers[k])}>
           {layers[k] ? <Eye /> : <EyeOff />}
-          {names[k]}
+          {layerNames[k]}
         </button>
       ))}
     </div>

@@ -778,7 +778,7 @@ export default function App() {
     cancel()
     if (journal && next !== 'pointer') {
       if (replay) {notify('최근을 눌러 복기를 마친 뒤 작도해 주세요.');return}
-      if (!page.layers.drawings) page.layer({...page.layers,drawings:true})
+      if (!page.layers.drawings) page.setLayer('drawings', true)
     }
     if (doc.locked && next !== 'pointer') {
       notify('작도 잠금을 먼저 해제해주세요.')
