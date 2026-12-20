@@ -66,6 +66,7 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
   const busy = useRef(false)
   const [refresh, reapply] = useState(0)
   const [extra, setExtra] = useState<History[]>([])
+  const [olderFills, setOlderFills] = useState<ExchangeSnapshot['fills']>([])
   const [importIssue, setImportIssue] = useState(false)
   const loaded = useRef(false)
   const doc = { ...view, drawings: book.drawings }
@@ -216,15 +217,22 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
     const auth = member
     if (!active || !auth || !ready || loaded.current || !exchange) return
     loaded.current = true
-    fetch('/api/exchange/history', {
+    const request = (path: 'fills' | 'history') => fetch('/api/exchange/' + path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       cache: 'no-store',
       redirect: 'error',
       body: JSON.stringify(auth),
       signal: AbortSignal.timeout(10000),
-    })
-      .then((r) => r.json())
+    }).then(r => r.json())
+    // The live snapshot has only the last 100 fills. The longer read is
+    // optional and must never block the journal if it is unavailable.
+    request('fills')
+      .then(data => {
+        if (data.fresh && Array.isArray(data.fills)) setOlderFills(data.fills)
+      })
+      .catch(() => { /* Fall back to live fills and the labelled Gate average. */ })
+    request('history')
       .then((data) => {
         if (!data.fresh || !Array.isArray(data.history)) throw Error()
         setExtra(data.history)
@@ -239,8 +247,10 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
     if (!ready || !exchange || conflict || !active) return
     const history = new Map(extra.map((h) => [h.id, h]))
     for (const h of exchange.history) history.set(h.id, h)
-    put(importGate(latest.current, { ...exchange, history: [...history.values()] }, view.period))
-  }, [exchange, extra, ready, conflict, active, refresh])
+    const fills = new Map(olderFills.map(f => [f.id, f]))
+    for (const f of exchange.fills) fills.set(f.id, f)
+    put(importGate(latest.current, { ...exchange, history: [...history.values()], fills: [...fills.values()] }, view.period))
+  }, [exchange, extra, olderFills, ready, conflict, active, refresh])
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
       if (!member || base.current.revision < 0) return

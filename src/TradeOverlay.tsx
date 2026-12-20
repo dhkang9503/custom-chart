@@ -7,6 +7,7 @@ import type { Levels } from './risk.ts'
 type Key = keyof Levels
 export type Guides = {
   levels: Partial<Levels>
+  labels?: Partial<Record<Key, string>>
   move?: (key: Key, n: number) => void
   points?: TradePoint[]
 }
@@ -32,6 +33,7 @@ export function TradeOverlay({
   const { levels, move, points = [] } = guides
   const { w, h } = co
   if (h < 35 || w < 70) return null
+  const marks = tradeMarks(points, bars, co, step)
   const items = (Object.keys(styles) as Key[])
     .flatMap((key) => {
       const p = levels[key]
@@ -43,9 +45,13 @@ export function TradeOverlay({
   return (
     <div className="trade-guide" style={{ width: w, height: h }}>
       {items.map(({ key, p, y }, i) => {
-        const [name, color] = styles[key]
+        const [defaultName, color] = styles[key]
+        const name = guides.labels?.[key] ?? defaultName
         const top = clamp(y, Math.max(12, prev + gap), h - 12 - gap * (items.length - 1 - i))
         prev = top
+        // On phones the fill often sits under its own right-aligned price tag.
+        const left = marks.some(m => m.x > Math.max(w / 2, w - 135) &&
+          (Math.abs(m.y - top) < 18 || Math.abs(m.labelY - top) < 22))
         const down = (e: PointerEvent) => {
           if (!move || e.button !== 0) return
           e.currentTarget.setPointerCapture(e.pointerId)
@@ -55,8 +61,8 @@ export function TradeOverlay({
           <div key={key} style={{ color }}>
             {y >= 0 && y < h && <i className={key} style={{ top: y }} />}
             <button
-              style={{ top }}
-              aria-label={name + '가 ' + (move ? '조절' : '표시')}
+              style={left ? { top, left: 4, right: 'auto' } : { top }}
+              aria-label={guides.labels?.[key] ? name + ' ' + price(p) : name + '가 ' + (move ? '조절' : '표시')}
               disabled={!move}
               onPointerDown={down}
               onPointerMove={(e) => {
@@ -80,7 +86,7 @@ export function TradeOverlay({
           </div>
         )
       })}
-      {tradeMarks(points, bars, co, step).map(({ point, x, y, wick, labelX, labelY }) => {
+      {marks.map(({ point, x, y, wick, labelX, labelY }) => {
         const { name, p, t } = point
         const description = name + ' ' + localStamp(t) + ' KST · ' + price(p)
         return (
