@@ -1,4 +1,4 @@
-import { isItem } from '../src/journal.ts'
+import { isItem, isPaperTrade } from '../src/journal.ts'
 import { validDrawings } from './validation.js'
 
 const valid = (drawings) => validDrawings(drawings) && drawings.every((d) => d.side === 1)
@@ -8,10 +8,19 @@ const fits = (value) => new TextEncoder().encode(JSON.stringify(value)).length <
 // This routine is called only inside the authenticated room transaction.
 export async function journal(tx, args, reply) {
   const revision = (await tx.get('journalRevision')) ?? 0
-  if (args.action === 'journalRead' || args.revision !== revision) {
-    if (args.revision === revision) return reply({ revision })
-    const drawings = (await tx.get('journalDrawings')) ?? []
+  const deleting = args.action === 'journalDeletePaper'
+  if (args.action === 'journalRead' || args.revision !== revision || deleting) {
+    if (!deleting && args.revision === revision) return reply({ revision })
     const items = Array.from((await tx.list({ prefix: 'journal/' })).values())
+    if (deleting && args.revision === revision) {
+      const item = items.find(i => i.id === args.id)
+      if (!item || !isPaperTrade(item) || items.some(i => i.planId === item.id))
+        return reply({ error: 'paper' }, 400)
+      await tx.delete('journal/' + item.id)
+      await tx.put('journalRevision', revision + 1)
+      return reply({ revision: revision + 1, removed: item.id })
+    }
+    const drawings = (await tx.get('journalDrawings')) ?? []
     return reply({ revision, drawings, items }, args.action === 'journalRead' ? 200 : 409)
   }
   const { drawings, changes } = args

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
   BookOpen,
@@ -7,11 +7,13 @@ import {
   Eye,
   EyeOff,
   PanelRightClose,
+  Trash2,
   X,
 } from 'lucide-react'
 import { money } from './Calculator.tsx'
 import {
   currentRecord,
+  isPaperTrade,
   isTrade,
   localStamp,
   metrics,
@@ -70,6 +72,14 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
   const items = [...j.items].sort((a, b) => (b.closed?.at ?? b.created) - (a.closed?.at ?? a.created))
   const current = gate && currentRecord(items, gate)
   const item = items.find((i) => i.id === id)
+  // A paper trade can also disappear after deletion on a different device.
+  useEffect(() => {
+    if (id && !item && j.ready) {
+      select('')
+      setPhase(undefined)
+      setHold(0)
+    }
+  }, [id, item, j.ready])
   const source = item && planOf(item, items)
   const execution = !!item && (isTrade(item) || !!item.paper) && (phase === 'entry' || phase === 'exit')
   const includeBar = execution && includeExecutionBar
@@ -423,6 +433,37 @@ type DetailProps = {
   plans: JournalItem[]
   calculator: Props['calculator']
 }
+function PaperDelete({ item, j, cancel }: { item: JournalItem; j: Journal; cancel: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const [waiting, wait] = useState(false)
+  const [error, report] = useState('')
+  useEffect(() => {
+    const dialog = ref.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [])
+  return (
+    <dialog className="box-editor j-paper-delete" ref={ref} aria-labelledby="paper-question"
+      onKeyDown={e => e.stopPropagation()}
+      onCancel={e => { e.preventDefault(); if (!waiting) cancel() }}>
+      <h2 id="paper-question">모의매매를 삭제할까요?</h2>
+      <strong>{localStamp(startAt(item))} KST · {sideName(item.side)} · 진입 {fmt(item.plan?.entry)}</strong>
+      <p>{j.shared ? '같은 방의 모든 기기에서' : '이 브라우저에서'} 이 모의매매의 계획과 메모, 복기 기록이 함께 삭제돼요. 되돌릴 수 없어요.</p>
+      {error && <p role="alert" className="red">{error}</p>}
+      <div className="box-save">
+        <button disabled={waiting} onClick={cancel}>취소</button>
+        <button disabled={waiting || j.conflict} className="j-confirm-delete" onClick={async () => {
+          wait(true)
+          const message = await j.removePaper(item)
+          if (message) {
+            report(message)
+            wait(false)
+          }
+        }}>{waiting ? '삭제 중…' : '삭제 확인'}</button>
+      </div>
+    </dialog>
+  )
+}
 function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
   const source = planOf(i, s.items)
   const plan = source.plan
@@ -432,6 +473,7 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
   const [exit, exitPrice] = useState('')
   const [custom, tag] = useState('')
   const [link, choose] = useState('')
+  const [deleting, confirmDelete] = useState<JournalItem>()
   const save = (patch: Partial<JournalItem>) => j.save({ ...i, ...patch })
   const result = i.paper && plan && projectedPnl(plan, Number(exit))
   const tags = tagsOf(i, s.items)
@@ -476,7 +518,12 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
         <small>
           {i.paper ? '모의' : isTrade(i) ? 'Gate' : '계획'} · {localStamp(start)} KST
         </small>
+        {isPaperTrade(i) && (
+          <button className="j-link j-delete" aria-label="모의매매 삭제" disabled={j.conflict}
+            onClick={() => confirmDelete(i)}><Trash2 />삭제</button>
+        )}
       </div>
+      {deleting && <PaperDelete item={deleting} j={j} cancel={() => confirmDelete(undefined)} />}
       <div className="j-title">
         <b className={i.side === 'LONG' ? 'green' : 'red'}>{sideName(i.side)}</b>
         <input
