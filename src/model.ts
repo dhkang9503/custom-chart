@@ -55,7 +55,8 @@ export type Drawing = {
   points: Point[]
   projected?: boolean
   ray?: boolean
-  extendRight?: boolean // Fibonacci and boxes, independent of the trend line's ray.
+  extendRight?: boolean
+  tone?: BoxTone
   flip?: boolean
   boxTone?: BoxTone
   boxLabel?: string
@@ -69,6 +70,21 @@ export function boxCaption({ boxTone, boxLabel }: Drawing) {
 }
 export function boxColor(d: Drawing) {
   return boxTones[d.boxTone ?? (d.projected ? 'violet' : 'blue')].color
+}
+export function drawingColor(d: Drawing) {
+  if (d.tool === 'box') return boxColor(d)
+  if (d.tone && isBoxTone(d.tone)) return boxTones[d.tone].color
+  return d.projected ? '#c49bff' : d.tool === 'measure' ? '#75dccc' : '#6fa7ff'
+}
+export function extended(d: Drawing) {
+  // One-point horizontals historically spanned the entire chart.
+  if (d.tool === 'horizontal') return d.extendRight !== false
+  return d.extendRight ?? (d.tool === 'line' && !!d.ray)
+}
+export function toggleExtension(d: Drawing): Drawing {
+  const next = { ...d, extendRight: !extended(d) }
+  if (d.tool === 'line') delete next.ray
+  return next
 }
 export function boxStart(d: Drawing) {
   return Math.min(d.points[0].t, d.points[1].t)

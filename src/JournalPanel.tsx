@@ -127,7 +127,12 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
 type PageState = ReturnType<typeof useJournalPage>
 export type Replay = (i: JournalItem, phase: Stage, at?: number) => void
 
-export function JournalBar({ state, go, now }: { state: PageState; go: Replay; now: () => void }) {
+export function JournalBar({ state, go, now, calculating }: {
+  state: PageState
+  go: Replay
+  now: () => void
+  calculating: boolean
+}) {
   const { item, phase, layers, layer } = state
   const names = { drawings: '작도', fills: '체결', prices: 'TP/SL' }
   return (
@@ -152,7 +157,7 @@ export function JournalBar({ state, go, now }: { state: PageState; go: Replay; n
         최근
       </button>
       <div className="spacer" />
-      {keys(names).map((k) => (
+      {keys(names).filter((k) => !calculating || k === 'drawings').map((k) => (
         <button key={k} aria-pressed={layers[k]} onClick={() => layer({ ...layers, [k]: !layers[k] })}>
           {layers[k] ? <Eye /> : <EyeOff />}
           {names[k]}

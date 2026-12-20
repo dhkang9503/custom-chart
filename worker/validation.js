@@ -29,6 +29,7 @@ export function validDrawings(list) {
       !Object.keys(d).every(
         (k) =>
           ['id', 'side', 'tool', 'points'].includes(k) ||
+          (d.tool !== 'box' && k === 'tone' && isBoxTone(d.tone)) ||
           (d.tool === 'box' && k === 'boxTone' && isBoxTone(d.boxTone)) ||
           (d.tool === 'box' && k === 'boxLabel' && validBoxLabel(d.boxLabel)) ||
           (['flip', 'projected', 'ray', 'extendRight'].includes(k) && typeof d[k] === 'boolean'),

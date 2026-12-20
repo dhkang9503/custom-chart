@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Calculator, PanelRightClose, X, BookmarkPlus } from 'lucide-react'
+import { Calculator, PanelRightClose, RotateCcw, X, BookmarkPlus } from 'lucide-react'
 import type { ExchangeSnapshot } from './exchange.ts'
 import { price } from './model.ts'
 import { sideName } from './journal.ts'
@@ -11,6 +11,7 @@ const defaults = {
   entry: '',
   stop: '',
   target: '',
+  prefill: true,
   risk: '',
   unit: 'USDT',
   leverage: '10',
@@ -47,7 +48,7 @@ export function useRisk(account?: ExchangeSnapshot['account']) {
       mark(false)
     }
   }, [values])
-  const num = (key: Exclude<keyof typeof values, 'manual'>) => parse(values[key])
+  const num = (key: Fields) => parse(values[key])
   const auto = !values.manual && isActive()
   const balance = auto ? account?.balance : num('balance')
   const available = auto ? account?.available : balance
@@ -66,7 +67,7 @@ export function useRisk(account?: ExchangeSnapshot['account']) {
   const result = sizePlan(plan)
   const move = (key: keyof Levels, p: number) => patch({ [key]: p.toFixed(1) })
   function open(p?: number) {
-    if (!values.entry && p) {
+    if (values.prefill && !values.entry && p) {
       move('entry', p)
       // Leave protective prices and maximum risk for the trader to specify.
     }
@@ -111,7 +112,26 @@ export function useRisk(account?: ExchangeSnapshot['account']) {
 }
 
 type Form = ReturnType<typeof useRisk>
-type Fields = Exclude<keyof typeof defaults, 'unit' | 'manual'>
+type Fields = Exclude<keyof typeof defaults, 'unit' | 'manual' | 'prefill'>
+
+export function CalculatorBar({ levels }: { levels: Levels }) {
+  return (
+    <footer aria-label="계산기 가격" className="calc-prices">
+      {levelKeys.map((k) => (
+        <button
+          key={k}
+          className={k}
+          title={labels[k] + ' 입력'}
+          onClick={() => document.getElementById('risk-' + k)?.focus()}
+        >
+          {labels[k]}
+          <b>{Number.isFinite(levels[k]) && levels[k] > 0 ? price(levels[k]) : '—'}</b>
+        </button>
+      ))}
+    </footer>
+  )
+}
+
 export function CalculatorPanel({
   form,
   account,
@@ -138,6 +158,7 @@ export function CalculatorPanel({
     <label key={k}>
       {name}
       <input
+        id={'risk-' + k}
         aria-label={name}
         value={values[k]}
         placeholder={placeholder}
@@ -165,10 +186,18 @@ export function CalculatorPanel({
         </button>
       </div>
       <div className="j-scroll">
-        <div className="j-row">
-          <small>차트 가격표를 끌어 조절</small>
+        <div className="j-row j-price-actions">
+          <small>가격표 드래그</small>
           <button className="j-link" disabled={!quote} onClick={() => form.move('entry', quote!)}>
             현재가 적용
+          </button>
+          <button
+            className="j-link j-reset"
+            title="진입가·손절가·익절가만 비우기"
+            disabled={!levelKeys.some((k) => values[k])}
+            onClick={() => patch({ entry: '', stop: '', target: '', prefill: false })}
+          >
+            <RotateCcw />가격 초기화
           </button>
         </div>
         <div className="j-fields">{levelKeys.map((k) => input(k, labels[k], '가격'))}</div>

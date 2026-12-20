@@ -493,8 +493,52 @@
 .j-stack .j-scroll > * + * {
   margin-top: 10px;
 }
-.calc-active footer {
-  display: none;
+.j-price-actions small {
+  margin-right: auto;
+}
+.j-price-actions .j-reset {
+  gap: 4px;
+  color: #b7c6d9;
+}
+.calc-prices button {
+  flex: 0 1 160px;
+  min-width: 0;
+  font-size: 12px;
+  gap: 8px;
+}
+.calc-prices b {
+  color: #87d3ff;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.calc-prices .stop b {
+  color: #ff8295;
+}
+.calc-prices .target b {
+  color: #46dfbc;
+}
+@container charts (max-width: 950px) {
+  .calc-prices button {
+    gap: 2px;
+    font-size: 11px;
+  }
+}
+@container charts (max-width: 530px) {
+  .j-stack footer .toolList {
+    flex: 7;
+    gap: 0;
+    min-width: 0;
+  }
+  .j-stack footer:not(.calc-prices) button {
+    min-width: 0;
+    padding-inline: 1px;
+    flex: 1;
+  }
+  .j-stack footer .separator {
+    display: none;
+  }
 }
 @media (max-width: 1510px) {
   .desk header {
@@ -652,9 +696,6 @@
     content: 'BTCUSDT.P';
     font-size: 11px;
   }
-  .desk .j-stack footer {
-    display: none;
-  }
   .j-side :is(input:not([type='checkbox']), textarea) {
     font-size: 14px;
   }
@@ -677,9 +718,6 @@
   .j-stack .j-side {
     width: clamp(265px, 40%, 380px);
     height: 100%;
-  }
-  .desk .j-stack footer {
-    display: none;
   }
   .desk header,
   .desk .intervals {

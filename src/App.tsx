@@ -3,7 +3,7 @@ import { useLocalList } from './preferences.ts'
 import ScenarioPanel, { type PickTask } from './ScenarioPanel.tsx'
 import { closed, planView, type Plan } from './scenario.ts'
 import { FibResearch } from './FibResearch.tsx'
-import { BoxEditor } from './BoxEditor.tsx'
+import { DrawingEditor } from './BoxEditor.tsx'
 import type { Band } from './fibHistory.ts'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
@@ -74,7 +74,9 @@ import {
   visibleBars,
   closest,
   bucket,
-  boxColor,
+  drawingColor,
+  extended,
+  toggleExtension,
   boxStart,
   withBoxStart,
   DAY,
@@ -104,7 +106,7 @@ import { shared, personalDrawings, useWorkspace, type Workspace } from './worksp
 
 import { useJournal } from './useJournal.ts'
 import { JournalPanel, JournalBar, useJournalPage, type Replay } from './JournalPanel.tsx'
-import { CalculatorPanel, useRisk } from './Calculator.tsx'
+import { CalculatorBar, CalculatorPanel, useRisk } from './Calculator.tsx'
 import { journalView, phaseTime, type JournalItem } from './journal.ts'
 import { replayBars } from './replay.ts'
 import { direction, type RiskPlan } from './risk.ts'
@@ -177,7 +179,7 @@ export default function App() {
       ? []
       : currentPlans.filter((p) => !doc.hiddenPlans?.includes(p.id))
   const [research, openResearch] = useState(false)
-  const [boxEditor, openBoxes] = useState<'all' | Drawing>()
+  const [drawingEditor, openEditor] = useState<'all' | Drawing>()
   const [band, showBand] = useState<Band>()
   const [selected, setSelected] = useState<string>()
   const [draft, setDraft] = useState<Drawing>()
@@ -299,8 +301,11 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key==='Escape' && calc) { calculate(false); return }
-      if (manager || boxEditor || research || (!dock.wide && gateOpen) || (!dock.wide && scenarios && !picker)) return
+      if (calc && !setup) {
+        if (e.key === 'Escape') calculate(false)
+        return
+      }
+      if (manager || drawingEditor || research || (!dock.wide && gateOpen) || (!dock.wide && scenarios && !picker)) return
       if (!picker && e.target instanceof HTMLElement &&
           e.target.closest('.sc-panel, input, select, textarea, [contenteditable]')) return
       if (picker) {
@@ -748,7 +753,7 @@ export default function App() {
         band={band && band.owner === active && active?.side===side && !handlePreview ? band : undefined}
         selected={selected}
         placing={placing}
-        locked={doc.locked || !!replay || (journal && !book.ready)}
+        locked={calc || doc.locked || !!replay || (journal && !book.ready)}
         lockedIds={locked.values}
         magnet={magnet}
         onView={(view) => patch({ views: linked(side, view) })}
@@ -862,7 +867,7 @@ export default function App() {
     </nav>
   )
   return (
-    <main className={'desk '+(journal?'journal':'cycle')+(calc?' calc-active':'')}>
+    <main className={'desk '+(journal?'journal':'cycle')}>
       <header>
         <div className="desk-switch" role="group" aria-label="차트 탭">
           <button aria-pressed={!journal} disabled={!!picker} onClick={()=>changeDesk(false)}><Layers/>프랙탈</button>
@@ -1005,7 +1010,7 @@ export default function App() {
           </div>
         )}
       </div>
-      {journal && !calc && <JournalBar state={page} go={go} now={toLive}/>}
+      {journal && <JournalBar state={page} go={go} now={toLive} calculating={calc}/>}
       {incomplete && (
         <button className="warning" onClick={() => setMenu('connection')}>
           {feed.status === 'gap' ? '일부 봉 누락' : '실시간 연결 끊김'} ·{' '}
@@ -1015,7 +1020,7 @@ export default function App() {
           <RefreshCw />
         </button>
       )}
-      <footer>
+      {calc && !setup ? <CalculatorBar levels={risk.plan} /> : <footer>
         {picker ? (
           <div className="context tip sc-picker">
             <span>
@@ -1094,18 +1099,11 @@ export default function App() {
         ) : active && !doc.locked ? (
           <div className={'context ' + active.tool + '-actions'}>
             <strong>{tools[active.tool][1]}</strong>
-            {active.tool === 'box' && (
-              <>
-                <button aria-label="박스 색상과 글씨" onClick={() => openBoxes(active)}>
-                  <Palette style={{ color: boxColor(active) }} />색상·글씨
-                </button>
-                <button aria-label="박스 오른쪽 연장" title="오른쪽 연장"
-                  aria-pressed={!!active.extendRight}
-                  onClick={() => edit({ ...active, extendRight: !active.extendRight })}>
-                  <MoveRight />연장
-                </button>
-              </>
-            )}
+            <button aria-label={tools[active.tool][1] + (active.tool === 'box' ? ' 색상과 글씨' : ' 색상')}
+              onClick={() => openEditor(active)}>
+              <Palette style={{ color: drawingColor(active) }} />
+              {active.tool === 'box' ? '색상·글씨' : '색상'}
+            </button>
             {active.tool === 'fib' && (
               <>
                 <button aria-label="피보나치 과거 통계" onClick={() => openResearch(true)}>
@@ -1116,23 +1114,16 @@ export default function App() {
                   <FlipVertical2 />
                   반전
                 </button>
-                <button
-                  aria-label="피보나치 오른쪽 연장"
-                  title="오른쪽 연장"
-                  aria-pressed={!!active.extendRight}
-                  onClick={() => edit({ ...active, extendRight: !active.extendRight })}
-                >
-                  <MoveRight />
-                  연장
-                </button>
               </>
             )}
-            {active.tool === 'line' && (
-              <button onClick={() => edit({ ...active, ray: !active.ray })} aria-pressed={!!active.ray}>
-                <MoveRight />
-                연장
-              </button>
-            )}
+            <button
+              aria-label={tools[active.tool][1] + (active.tool === 'horizontal' ? ' 양쪽 연장' : ' 오른쪽 연장')}
+              title={active.tool === 'horizontal' ? '양쪽 연장 · 끄면 기준점 오른쪽만 표시' : '오른쪽 연장'}
+              aria-pressed={extended(active)}
+              onClick={() => edit(toggleExtension(active))}
+            >
+              <MoveRight /><span>{active.tool === 'horizontal' && <span className="extend-both">양쪽 </span>}연장</span>
+            </button>
             {mode === 'map' && (
               <button onClick={() => copy(active)} aria-label="대응 위치에 복사">
                 <Copy />
@@ -1228,7 +1219,7 @@ export default function App() {
             </button>
           </>
         )}
-      </footer>
+      </footer>}
       </div>
       {split && <DockDivider {...dock} />}
       {calc && <CalculatorPanel form={risk} account={exchange.data?.account} quote={recent?.c}
@@ -1275,15 +1266,15 @@ export default function App() {
       {manager && <DrawingManager drawings={drawings} locked={locked} hidden={hidden}
         globalLock={doc.locked} shared={shared} close={() => manage(false)}
         name={tool => tools[tool][1]} remove={item => commit(drawings.filter(d => d.id !== item.id))}
-        edit={item => { manage(false); openBoxes(item) }} />}
-      {boxEditor && !doc.locked && <BoxEditor
+        edit={item => { manage(false); openEditor(item) }} />}
+      {drawingEditor && !doc.locked && <DrawingEditor
         locked={locked.values}
-        initial={boxEditor} drawings={drawings} bars={feed.data}
-        close={() => openBoxes(undefined)}
+        initial={drawingEditor} name={drawingEditor === 'all' ? '박스' : tools[drawingEditor.tool][1]} drawings={drawings} bars={feed.data}
+        close={() => openEditor(undefined)}
         save={(next) => {
           commit(next)
           if (!next.some(d => d.id === selected)) setSelected(undefined)
-          openBoxes(undefined)
+          openEditor(undefined)
         }} />}
       {menu && (
         <div className="backdrop" onClick={() => setMenu(undefined)}>
