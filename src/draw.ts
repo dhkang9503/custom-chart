@@ -387,8 +387,9 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
       }
       for (const at of top === end ? [top] : [top, end]) {
         if (at < 0 || at > h) continue
-        line(ctx, { x:0, y:at }, { x:w, y:at }, tint + (guard ? 'e0' : 'a5'),
-          guard ? 1.4 : 1, guard ? [7, 4] : [3, 5])
+        if (guard && first.closeAll) priceLine(ctx, w, at, tint)
+        else if (guard) line(ctx, { x: 0, y: at }, { x: w, y: at }, tint + 'e0', 1.4, [7, 4])
+        else line(ctx, { x: 0, y: at }, { x: w, y: at }, tint + 'a5', 1, [3, 5])
       }
       ctx.font = '11px ' + typeface
       const base = name + total + ' ' + range + arrow
