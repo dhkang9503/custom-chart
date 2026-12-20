@@ -164,6 +164,23 @@ export function hit(drawings: Drawing[], co: Coords, mouse: XY, selected?: strin
   }
 }
 
+function paintChannelBand(ctx: Ctx, d: Drawing, co: Coords, selected: boolean) {
+  // Use the displayed rails, including any extension and the offset of the third point.
+  const [[a, b], [c, end]] = segments(d, co)
+  const color = drawingColor(d)
+  ctx.beginPath()
+  ctx.moveTo(a.x, a.y)
+  ctx.lineTo(b.x, b.y)
+  ctx.lineTo(end.x, end.y)
+  ctx.lineTo(c.x, c.y)
+  ctx.closePath()
+  ctx.fillStyle = color + (selected ? '20' : '18')
+  ctx.fill()
+
+  const midpoint = (p: XY, q: XY) => ({ x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 })
+  line(ctx, midpoint(a, c), midpoint(b, end), color + (selected ? '99' : '6b'), 1.2, [4, 4])
+}
+
 function paintDrawing(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, step: number) {
   const segs = segments(d, co)
   const [a, b] = d.points.map(co.xy)
@@ -558,6 +575,9 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag
     }
   }
   // Paint the bands under the candles so neither body nor wick changes colour.
+  for (const d of drawings) {
+    if (d.tool === 'channel' && d.points.length === 3) paintChannelBand(ctx, d, co, d.id === selected)
+  }
   const boxes = drawings.filter(d => d.tool === 'box' && d.points.length === 2)
   for (const d of boxes) paintDrawing(ctx, d, co, d.id === selected, step)
   let maxVol = 1,

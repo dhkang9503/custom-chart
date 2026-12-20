@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { HOUR, START, coordinates, drawingColor, extended, toggleExtension } from '../src/model.ts'
-import { hit, render } from '../src/draw.ts'
+import { hit, render, up } from '../src/draw.ts'
 import { validDrawings } from '../worker/validation.js'
 
 const co = coordinates(400, 240, { center: START + 10*HOUR, span: 20*HOUR }, { mid: 100, range: 120 }, HOUR)
@@ -24,6 +24,51 @@ test('channel and trend extensions stay on their slopes and keep the saved point
   assert.ok(on(legacy, 0, 85))
   assert.ok(!on(toggleExtension(legacy), 0, 85))
   assert.ok(!on(toggleExtension(make('line', [a,point(2,120)])), 280, 90))
+})
+
+test('channel fill and dashed midpoint follow both visible rails behind the candles', () => {
+  const channel = { ...make('channel', [a,b,c]), tone: 'watch' }
+  const paint = (d, selected = false) => {
+    const events = []
+    let path, dash
+    const ctx = new Proxy({
+      beginPath() { path = [] },
+      // The projected endpoint at the top edge may round to negative zero.
+      moveTo(x,y) { path.push([Math.round(x) + 0, Math.round(y) + 0]) },
+      lineTo(x,y) { this.moveTo(x,y) },
+      setLineDash(parts) { dash = parts },
+      fill() { events.push({ path, color: this.fillStyle }) },
+      fillRect() { if (this.fillStyle === up) events.push({ candle: true }) },
+      stroke() { events.push({ path, color: this.strokeStyle, dash }) },
+      measureText: () => ({width: 30}),
+    }, {get: (o,k) => o[k] ?? (() => {})})
+    render({getContext: () => ctx}, {
+      co, step: HOUR, drawings: [d], selected: selected ? d.id : undefined, anchors: [],
+      bars: [{t: a.t, o: 100, c: 102, l: 98, h: 104, v: 1}],
+    })
+    return events.filter(e => e.candle || e.color.startsWith(drawingColor(d)))
+  }
+  globalThis.window = {devicePixelRatio: 1}
+  try {
+    const events = paint(channel)
+    const [fill, mid, candle] = events
+    const [first, second] = events.slice(-2)
+    assert.deepEqual(fill.path, [[40,140],[120,120],[160,60],[80,80]])
+    assert.deepEqual(mid.path, [[60,110],[140,90]])
+    assert.deepEqual(mid.dash, [4,4])
+    assert.ok(candle.candle)
+    assert.deepEqual(first.dash, [])
+    assert.deepEqual(second.dash, [])
+    const alpha = event => parseInt(event.color.slice(7), 16)
+    assert.ok(0 < alpha(fill) && alpha(fill) < alpha(mid) && alpha(mid) <= alpha(first))
+    for (const points of [[a,b,c], [b,a,point(8,130)]]) {
+      const [area, center] = paint({ ...channel, tone:'violet', extendRight:true, points }, true)
+      assert.deepEqual(area.path, [[40,140],[400,50],[400,0],[80,80]])
+      assert.deepEqual(center.path, [[60,110],[400,25]])
+      assert.ok(alpha(area) < alpha(center))
+    }
+    assert.equal(paint(make('channel')).filter(e => e.path).length, 1)
+  } finally { delete globalThis.window }
 })
 
 test('horizontal switches from full width to a right ray. Extended measures retain the original span', () => {
