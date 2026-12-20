@@ -14,7 +14,7 @@ export type Guides = {
 const styles = {
   stop: ['손절', '#ff8295'],
   target: ['익절', '#46dfbc'],
-  entry: ['진입', '#87d3ff'],
+  entry: ['진입', '#ffb547'],
 } as const
 
 export function TradeOverlay({
@@ -53,7 +53,7 @@ export function TradeOverlay({
         }
         return (
           <div key={key} style={{ color }}>
-            {y >= 0 && y < h && <i style={{ top: y }} />}
+            {y >= 0 && y < h && <i className={key} style={{ top: y }} />}
             <button
               style={{ top }}
               aria-label={name + '가 ' + (move ? '조절' : '표시')}

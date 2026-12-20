@@ -55,7 +55,7 @@ test('Gate uses half-opacity solid entry and dashed full TP/SL lines on both sid
         assert.deepEqual(strokes.filter(s => s.color === color), [{color, width, dash}])
       }
       checkStroke(up + 'a0', 1, [3, 4])
-      checkStroke('#76d7ff80', 1, [])
+      checkStroke('#ffb54780', 1, [])
       checkStroke('#50e2ac80', 1, [3, 4])
       checkStroke('#ff718880', 1, [3, 4])
       checkStroke('#50e2ace0', 1.4, [7, 4])
