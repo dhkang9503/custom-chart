@@ -1,3 +1,4 @@
+import { TradeOverlay, type Guides } from './TradeOverlay.tsx'
 import { orderName, orderPrice, orderTint, quantityText, type Overlay } from './gateLayers.ts'
 import type { Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
@@ -38,6 +39,8 @@ export type Cursor = {
   handle?: number
 }
 type Props = {
+  guides?: Guides
+  minute?: boolean
   plans?: Plan[]
   exchange?: Overlay
   lockedIds: string[]
@@ -173,7 +176,7 @@ export default function Chart(props: Props) {
     })
   })
   function zoom(from: View, factor: number, oldX: number, newX: number) {
-    const limit = fullView(props.axis ? 1 : side, step).span * 2
+    const limit = props.minute ? step * 4000 : fullView(props.axis ? 1 : side, step).span * 2
     const span = clamp(from.span * factor, step * 6, Math.max(limit, from.span))
     const center = from.center + (oldX / w - 0.5) * from.span - (newX / w - 0.5) * span
     setTimeView({ center, span, scale: from.scale })
@@ -430,6 +433,7 @@ export default function Chart(props: Props) {
             if (!gesture.current && e.pointerType === 'mouse') props.onCursor()
           }}
         />
+        {props.guides && <TradeOverlay guides={props.guides} co={co}/>}
         {!!orders.length && props.exchange && (
           <dialog className="box-editor order-detail" aria-label="Gate 주문 상세" ref={dialog}
             onCancel={() => setDetails([])} onKeyDown={e => e.stopPropagation()}

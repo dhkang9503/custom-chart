@@ -4,7 +4,7 @@ export const START = Date.UTC(2020, 2, 9)
 export const SPLIT = Date.UTC(2022, 10, 7)
 // Include the complete weekly bar labelled Nov 7, even when drilling into its hourly candles.
 export const PAST_END = SPLIT + 7 * DAY
-export const periods = {
+export const cyclePeriods = {
   '1H': HOUR,
   '2H': 2 * HOUR,
   '3H': 3 * HOUR,
@@ -12,6 +12,7 @@ export const periods = {
   '1D': DAY,
   '1W': DAY * 7,
 }
+export const periods = { '5m': HOUR / 12, '15m': HOUR / 4, '30m': HOUR / 2, ...cyclePeriods }
 export const ratios = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]
 export type Period = keyof typeof periods
 export type Side = 0 | 1

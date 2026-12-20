@@ -3,7 +3,7 @@ import {
   pair,
   type Drawing,
   HOUR,
-  periods,
+  cyclePeriods, periods,
   transform,
   type AnchorRange,
   type Anchors,
@@ -94,7 +94,7 @@ export function problem(p: Plan): string {
     typeof p.id !== 'string' ||
     !/^[\w-]{1,80}$/.test(p.id) ||
     typeof p.period !== 'string' ||
-    !Object.hasOwn(periods, p.period) ||
+    !Object.hasOwn(cyclePeriods, p.period) ||
     !timestamp(p.created) ||
     !timestamp(p.updated) ||
     !shortText(p.reason) ||

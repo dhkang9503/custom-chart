@@ -78,7 +78,7 @@ export default function Sharing({
     <div className="sharing">
       {joining ? (
         <>
-          <p>공유 차트에서는 최대 {ROOM_CAPACITY}개 브라우저가 작도와 시나리오를 함께 수정해요. 기존 개인 차트는 그대로 보관돼요.</p>
+          <p>공유 차트에서는 최대 {ROOM_CAPACITY}개 브라우저가 작도, 시나리오와 매매일지를 함께 수정해요. 기존 개인 차트는 그대로 보관돼요.</p>
           <p>Gate를 연동한 차트에서는 연결된 모든 브라우저가 계좌와 주문을 조회할 수 있어요.</p>
           {member && <p className="caution">다른 공유 차트에 연결하면 현재 공유 차트에서 나가요.</p>}
           {!incoming && (

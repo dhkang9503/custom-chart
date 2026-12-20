@@ -252,6 +252,7 @@ function timeGrid(ctx: Ctx, co: Coords) {
   const byMonths = gap >= 28 * DAY
   const interval =
     [
+      HOUR / 12, HOUR / 6, HOUR / 4, HOUR / 2,
       HOUR,
       2 * HOUR,
       4 * HOUR,

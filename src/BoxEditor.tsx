@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, MoveRight, Trash2, Undo2, X } from 'lucide-react'
 import {
-  boxColor, boxLabelLimit, boxStart, boxTones, HOUR, price, validBoxLabel, withBoxStart,
+  boxColor, boxLabelLimit, boxStart, boxTones, price, validBoxLabel, withBoxStart,
   type BoxTone, type Candle, type Drawing,
 } from './model.ts'
 import './boxes.css'
@@ -42,8 +42,8 @@ export function BoxEditor({initial, locked, drawings, bars, close, save}: Props)
       let next = box
       if (start !== stamp(boxStart(original))) {
         const t = Date.parse(start.replace(' ', 'T') + ':00Z')
-        if (!Number.isFinite(t) || t % HOUR || stamp(t) !== start || !bars.some(b => b.t === t))
-          errors.set(id, '차트에 있는 1시간봉의 시작 시각을 UTC로 입력해 주세요.')
+        if (!Number.isFinite(t) || stamp(t) !== start || !bars.some(b => b.t === t))
+          errors.set(id, '불러온 봉의 시작 시각을 UTC로 입력해 주세요.')
         else next = withBoxStart(box, t)
       }
       if (next.boxLabel !== undefined) {

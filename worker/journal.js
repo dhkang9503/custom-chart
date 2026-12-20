@@ -1,0 +1,30 @@
+import { isItem } from '../src/journal.ts'
+import { validDrawings } from './validation.js'
+
+const valid = (drawings) => validDrawings(drawings) && drawings.every((d) => d.side === 1)
+const fits = (value) => new TextEncoder().encode(JSON.stringify(value)).length <= 100 * 1024
+
+// Separate storage, revision and patch format from the original drawing document.
+// This routine is called only inside the authenticated room transaction.
+export async function journal(tx, args, reply) {
+  const revision = (await tx.get('journalRevision')) ?? 0
+  if (args.action === 'journalRead' || args.revision !== revision) {
+    if (args.revision === revision) return reply({ revision })
+    const drawings = (await tx.get('journalDrawings')) ?? []
+    const items = Array.from((await tx.list({ prefix: 'journal/' })).values())
+    return reply({ revision, drawings, items }, args.action === 'journalRead' ? 200 : 409)
+  }
+  const { drawings, changes } = args
+  if (
+    (drawings !== undefined && (!valid(drawings) || !fits(drawings))) ||
+    !Array.isArray(changes) ||
+    changes.length > 100 ||
+    !changes.every((i) => isItem(i) && fits(i) && (i.snapshot === undefined || valid(i.snapshot))) ||
+    new Set(changes.map((i) => i.id)).size !== changes.length
+  )
+    return reply({ error: 'journal' }, 400)
+  if (drawings !== undefined) await tx.put('journalDrawings', drawings)
+  for (const item of changes) await tx.put('journal/' + item.id, item)
+  await tx.put('journalRevision', revision + 1)
+  return reply({ revision: revision + 1 })
+}

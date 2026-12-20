@@ -1,0 +1,745 @@
+import { useState } from 'react'
+import {
+  ArrowLeft,
+  BookOpen,
+  Calculator,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  PanelRightClose,
+  X,
+} from 'lucide-react'
+import { money } from './Calculator.tsx'
+import {
+  currentRecord,
+  isTrade,
+  localStamp,
+  metrics,
+  phaseTime,
+  planOf,
+  setupOptions,
+  sideName,
+  stages,
+  startAt,
+  type JournalItem,
+  type Stage,
+} from './journal.ts'
+import { price } from './model.ts'
+import { sizePlan, projectedPnl, type RiskPlan } from './risk.ts'
+import type { ExchangeSnapshot } from './exchange.ts'
+import type { Journal } from './useJournal.ts'
+import type { Guides } from './TradeOverlay.tsx'
+
+const pages = { plan: '진입 근거', review: '복기', stats: '통계' }
+type Page = keyof typeof pages
+const keys = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
+const tone = (n: number) => (n >= 0 ? 'green' : 'red')
+const canReview = (i: JournalItem, stage: Stage) =>
+  stage === 'exit'
+    ? !!i.closed
+    : i.closed
+      ? !!(i.openedAt || i.closed.openedAt)
+      : stage === 'entry' || isTrade(i) || !!i.paper
+const amount = (n: number) => (n > 0 ? '+' : '') + money(n)
+const fmt = (n?: number | null) => (n ? price(n) : '—')
+const caption = (i: JournalItem, items: JournalItem[]) =>
+  i.title ||
+  planOf(i, items).title ||
+  sideName(i.side) +
+    ' · ' +
+    (i.paper ? '모의매매' : i.closed ? '종료 거래' : i.observed ? 'Gate 포지션' : '매매 계획')
+
+export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
+  const [page, setPage] = useState<Page>('plan')
+  const [id, select] = useState('')
+  const [phase, setPhase] = useState<Stage>()
+  const [filter, filterBy] = useState('')
+  const [paper, simulate] = useState(false)
+  const [layers, layer] = useState({ drawings: true, fills: true, prices: true })
+  const [holdAt, setHold] = useState(0)
+  const items = [...j.items].sort((a, b) => (b.closed?.at ?? b.created) - (a.closed?.at ?? a.created))
+  const current = gate && currentRecord(items, gate)
+  const item = items.find((i) => i.id === id)
+  const source = item && planOf(item, items)
+  const replay =
+    phase && item ? (phase === 'holding' && holdAt ? holdAt : phaseTime(item, phase)) : undefined
+  function live() {
+    setPhase(undefined)
+    setHold(0)
+  }
+  function show(p: Page, i?: JournalItem) {
+    setPage(p)
+    select(i?.id ?? '')
+    live()
+  }
+  function markers(): Guides | undefined {
+    if (!item || !source || (!phase && isTrade(item))) return
+    const plan = source.plan
+    const o = item.observed,
+      h = item.closed
+    const at = startAt(item)
+    const entry =
+      phase === 'exit'
+        ? (h?.entryPrice ?? o?.entry ?? plan?.entry)
+        : (o?.entry ?? plan?.entry ?? h?.entryPrice)
+    const points: NonNullable<Guides['points']> = []
+    if (layers.fills && isTrade(item)) {
+      if (entry && (item.openedAt || item.paper)) points.push({ name: '진입', p: entry, t: at })
+      if (phase === 'exit' && h?.exitPrice) points.push({ name: '종료', t: h.at, p: h.exitPrice })
+    }
+    return {
+      levels: {
+        entry: layers.fills ? (entry ?? undefined) : undefined,
+        stop: layers.prices ? (plan?.stop ?? o?.stop) : undefined,
+        target: layers.prices ? (plan?.target ?? o?.target) : undefined,
+      },
+      points,
+    }
+  }
+  return {
+    page,
+    show,
+    item,
+    items,
+    current,
+    source,
+    filter,
+    filterBy,
+    paper,
+    simulate,
+    phase,
+    setPhase,
+    live,
+    replay,
+    layers,
+    layer,
+    markers,
+    setHold,
+  }
+}
+type PageState = ReturnType<typeof useJournalPage>
+export type Replay = (i: JournalItem, phase: Stage, at?: number) => void
+
+export function JournalBar({ state, go, now }: { state: PageState; go: Replay; now: () => void }) {
+  const { item, phase, layers, layer } = state
+  const names = { drawings: '작도', fills: '체결', prices: 'TP/SL' }
+  return (
+    <div className="j-time">
+      {item && (
+        <>
+          {keys(stages).map((s) => (
+            <button
+              key={s}
+              aria-pressed={phase === s}
+              disabled={!canReview(item, s)}
+              onClick={() => go(item, s)}
+            >
+              {stages[s]}
+              <small>{s === 'exit' && !item.closed ? '' : localStamp(phaseTime(item, s)).slice(-5)}</small>
+            </button>
+          ))}
+          <span className="separator" />
+        </>
+      )}
+      <button onClick={now} aria-pressed={!phase}>
+        최근
+      </button>
+      <div className="spacer" />
+      {keys(names).map((k) => (
+        <button key={k} aria-pressed={layers[k]} onClick={() => layer({ ...layers, [k]: !layers[k] })}>
+          {layers[k] ? <Eye /> : <EyeOff />}
+          {names[k]}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+type Props = {
+  journal: Journal
+  state: PageState
+  gate?: ExchangeSnapshot
+  go: Replay
+  close: () => void
+  wide: boolean
+  ratio?: number
+  calculator: (plan?: RiskPlan) => void
+}
+export function JournalPanel({ journal: j, state: s, gate, go, close, wide, ratio, calculator }: Props) {
+  const { items, current, item, page, show } = s
+  const plans = items.filter((i) => !isTrade(i) && !items.some((t) => t.planId === i.id))
+  const completed = items.filter((i) => i.closed && !!i.paper === s.paper)
+  const live = items.filter((i) => !i.closed && i.observed)
+  const activeFilter = completed.some((i) => tagsOf(i, items).includes(s.filter)) ? s.filter : ''
+  const [archived, archive] = useState(false)
+  const choose = (i: JournalItem) => {
+    show(i.closed ? 'review' : 'plan', i)
+    if (i.closed) {
+      s.simulate(!!i.paper)
+      go(i, 'exit')
+    }
+  }
+  const row = (i: JournalItem) => (
+    <button className="j-card" key={i.id} onClick={() => choose(i)}>
+      <span>
+        <strong>{caption(i, items)}</strong>
+        <small>
+          {localStamp(i.closed?.at ?? i.created)} · {sideName(i.side)} ·{' '}
+          {i.paper
+            ? '모의'
+            : i.closed
+              ? 'Gate'
+              : i === current
+                ? '보유 중'
+                : i.observed
+                  ? '동기화 확인'
+                  : '계획'}
+        </small>
+      </span>
+      {i.closed ? (
+        <b className={tone(i.closed.pnl)}>{amount(i.closed.pnl)}</b>
+      ) : i === current && gate?.position ? (
+        <b className={tone(gate.position.unrealizedPnl)}>{amount(gate.position.unrealizedPnl)}</b>
+      ) : (
+        <b>{fmt(i.plan?.entry ?? i.observed?.entry)}</b>
+      )}
+      <ChevronRight />
+    </button>
+  )
+  return (
+    <aside
+      className="j-side sc-docked"
+      aria-label="매매일지 패널"
+      style={wide && ratio ? { width: ratio * 100 + '%' } : undefined}
+    >
+      <div className="j-head">
+        <BookOpen />
+        <h2>매매일지</h2>
+        <span className="spacer" />
+        <small role="status">{j.status}</small>
+        <button aria-label="일지 닫기" onClick={close}>
+          {wide ? <PanelRightClose /> : <X />}
+        </button>
+      </div>
+      {j.conflict && (
+        <div className="j-row">
+          <button onClick={() => j.choose('remote')}>공유 버전 유지</button>
+          <button onClick={() => j.choose('local')}>내 수정 유지</button>
+        </div>
+      )}
+      <div className="j-tabs">
+        {keys(pages).map((p) => (
+          <button
+            key={p}
+            aria-pressed={page === p}
+            onClick={() =>
+              show(p, p !== 'stats' && item && (p === 'plan' || isTrade(item)) ? item : undefined)
+            }
+          >
+            {pages[p]}
+          </button>
+        ))}
+      </div>
+      <div className="j-scroll" key={page + (item?.id ?? '')}>
+        {!j.ready ? (
+          <p className="j-hint">{j.status}</p>
+        ) : item ? (
+          <Detail key={item.id} {...{ item, j, s, gate, go, plans, calculator }} />
+        ) : page === 'plan' ? (
+          <>
+            <div className="j-row">
+              <h3>현재 포지션</h3>
+              <small>Gate · 조회 전용</small>
+            </div>
+            {live.map(row)}
+            {!live.length && (
+              <p className="j-hint">
+                {gate ? '보유 중인 BTCUSDT 포지션이 없어요.' : 'Gate 연결 시 진입과 종료 내역이 표시돼요.'}
+              </p>
+            )}
+            <div className="j-row">
+              <h3>매매 계획</h3>
+              <button className="j-link" onClick={() => archive(!archived)}>
+                {archived ? '진행 중 보기' : '보관함'}
+              </button>
+            </div>
+            {plans.filter((i) => !!i.archived === archived).map(row)}
+            {!plans.some((i) => !!i.archived === archived) && (
+              <p className="j-hint">
+                {archived
+                  ? '보관된 계획이 없어요.'
+                  : '진입 전 가격과 손실 한도를 정해 두면 체결 후 비교할 수 있어요.'}
+              </p>
+            )}
+            <button className="j-primary" onClick={() => calculator()}>
+              <Calculator />새 계획 계산
+            </button>
+            {!!completed.length && (
+              <>
+                <div className="j-row">
+                  <h3>최근 종료</h3>
+                  <button className="j-link" onClick={() => show('review')}>
+                    전체 보기
+                  </button>
+                </div>
+                {completed.slice(0, 3).map(row)}
+              </>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="j-chips">
+              {[false, true].map((v) => (
+                <button
+                  key={String(v)}
+                  aria-pressed={v === s.paper}
+                  onClick={() => {
+                    s.simulate(v)
+                    s.filterBy('')
+                  }}
+                >
+                  {v ? '모의매매' : 'Gate 실거래'}
+                </button>
+              ))}
+            </div>
+            {j.importIssue && !s.paper && (
+              <small>전체 내역 조회 지연 · 저장된 거래와 최근 동기화 내역 기준</small>
+            )}
+            <Stats items={completed} all={items} state={s} />
+            <h3>{activeFilter || '전체'} 종료 내역</h3>
+            {completed.filter((i) => !activeFilter || tagsOf(i, items).includes(activeFilter)).map(row)}
+            {!completed.length && <div className="j-hint">종료된 거래가 없어요.</div>}
+          </>
+        )}
+      </div>
+    </aside>
+  )
+}
+
+function tagsOf(i: JournalItem, all: JournalItem[]) {
+  return i.tags ?? planOf(i, all).tags ?? []
+}
+function Stats({ items, all, state: s }: { items: JournalItem[]; all: JournalItem[]; state: PageState }) {
+  // Include linked drafts for risk lookup, never include them as trades.
+  const tags = [...new Set(items.flatMap((i) => tagsOf(i, all)))]
+  const filter = tags.includes(s.filter) ? s.filter : ''
+  const included = items.filter((i) => !filter || tagsOf(i, all).includes(filter))
+  const summary = metrics([...included, ...all.filter((i) => !isTrade(i))])
+  return (
+    <>
+      <div className="j-row">
+        <h3>종료 거래 {summary.n}건</h3>
+        <small>수수료·펀딩 반영</small>
+      </div>
+      <div className="j-chips">
+        {['', ...tags].map((t) => (
+          <button key={t} aria-pressed={filter === t} onClick={() => s.filterBy(t)}>
+            {t || '전체'}
+          </button>
+        ))}
+      </div>
+      {s.page === 'stats' && (
+        <>
+          <div className="j-banner">
+            <div>
+              <small>순손익 · USDT</small>
+              <strong className={tone(summary.pnl)}>{amount(summary.pnl)}</strong>
+            </div>
+            <div>
+              <small>승률</small>
+              <strong>{summary.n ? money(summary.win) + '%' : '—'}</strong>
+            </div>
+          </div>
+          <div className="j-info">
+            <p>
+              거래당 평균<b>{money(summary.average)}</b>
+            </p>
+            <p>
+              거래 수수료 / 펀딩
+              <b>
+                {money(summary.fees)} / {amount(summary.funding)}
+              </b>
+            </p>
+            <p>
+              계획 준수
+              <b>{summary.rated ? summary.kept + ' / 평가한 ' + summary.rated + '건' : '평가 전'}</b>
+            </p>
+            <p>
+              평균 실현 손익비 · 계획 연결 {summary.measured}건
+              <b>{summary.measured ? money(summary.meanR) + 'R' : '—'}</b>
+            </p>
+          </div>
+          {!!tags.length && (
+            <>
+              <h3>진입 유형별 순손익</h3>
+              {tags.map((t) => {
+                const v = metrics(items.filter((i) => tagsOf(i, all).includes(t)))
+                return (
+                  <button className="j-card" key={t} onClick={() => s.filterBy(t)}>
+                    <span>
+                      {t} · {v.n}건
+                    </span>
+                    <b className={tone(v.pnl)}>{amount(v.pnl)}</b>
+                    <ChevronRight />
+                  </button>
+                )
+              })}
+              <small>한 거래에 여러 유형을 붙이면 각 유형에 포함돼요.</small>
+            </>
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
+type DetailProps = {
+  j: Journal
+  s: PageState
+  gate?: ExchangeSnapshot
+  item: JournalItem
+  go: Replay
+  plans: JournalItem[]
+  calculator: Props['calculator']
+}
+function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
+  const source = planOf(i, s.items)
+  const plan = source.plan
+  const r = plan && sizePlan(plan)
+  const h = i.closed
+  const pos = i === s.current ? gate?.position : undefined
+  const [exit, exitPrice] = useState('')
+  const [custom, tag] = useState('')
+  const [link, choose] = useState('')
+  const save = (patch: Partial<JournalItem>) => j.save({ ...i, ...patch })
+  const result = i.paper && plan && projectedPnl(plan, Number(exit))
+  const tags = tagsOf(i, s.items)
+  const actual = h?.entryPrice ?? pos?.entryPrice ?? i.observed?.entry
+  const quantity = h?.quantity ?? pos?.quantity ?? i.observed?.quantity
+  const options = plans.filter((p) => !p.paper && !p.archived && p.side === i.side)
+  const sequence = s.items.filter(
+    (t) => t.closed && !!t.paper === !!i.paper && (!s.filter || tagsOf(t, s.items).includes(s.filter)),
+  )
+  const index = sequence.indexOf(i)
+  const visit = (other: JournalItem) => {
+    s.show('review', other)
+    go(other, 'exit')
+  }
+  const start = startAt(i)
+  const end = h?.at ?? Date.now()
+  const fields = (
+    key: 'thesis' | 'invalidation' | 'memo' | 'lesson' | 'review',
+    label: string,
+    hint: string,
+  ) => (
+    <label>
+      {label}
+      <textarea
+        rows={key === 'thesis' || key === 'review' ? 3 : 2}
+        value={i[key] ?? ''}
+        placeholder={hint}
+        maxLength={4000}
+        onChange={(e) => save({ [key]: e.target.value })}
+      />
+    </label>
+  )
+  const change = (t: string) =>
+    save({ tags: tags.includes(t) ? tags.filter((a) => a !== t) : [...tags, t].slice(0, 25) })
+  return (
+    <>
+      <div className="j-row">
+        <button className="j-link" onClick={() => s.show(s.page)}>
+          <ArrowLeft />
+          목록
+        </button>
+        <small>
+          {i.paper ? '모의' : isTrade(i) ? 'Gate' : '계획'} · {localStamp(start)} KST
+        </small>
+      </div>
+      <div className="j-title">
+        <b className={i.side === 'LONG' ? 'green' : 'red'}>{sideName(i.side)}</b>
+        <input
+          aria-label="기록 제목"
+          maxLength={70}
+          value={i.title ?? ''}
+          placeholder={caption(i, s.items)}
+          onChange={(e) => save({ title: e.target.value })}
+        />
+      </div>
+      {h && (
+        <div className="j-banner">
+          <div>
+            <small>순손익 · USDT</small>
+            <strong className={tone(h.pnl)}>{amount(h.pnl)}</strong>
+          </div>
+          <div>
+            <small>보유 시간</small>
+            <strong>
+              {i.openedAt || i.paper ? Math.max(0, Math.round((end - start) / 60000)) + '분' : '—'}
+            </strong>
+          </div>
+        </div>
+      )}
+      {isTrade(i) && (
+        <div className="j-info">
+          <p>
+            평단 → 종료가
+            <b>
+              {fmt(actual)} → {fmt(h?.exitPrice)}
+            </b>
+          </p>
+          <p>
+            체결 수량<b>{quantity ?? '—'} BTC</b>
+          </p>
+          {pos && (
+            <p>
+              미실현 손익<b className={tone(pos.unrealizedPnl)}>{amount(pos.unrealizedPnl)}</b>
+            </p>
+          )}
+          {h && (
+            <p>
+              수수료 / 펀딩
+              <b>
+                {money(h.fee)} / {money(h.funding)}
+              </b>
+            </p>
+          )}
+          {i.observed && (
+            <p>
+              처음 확인한 SL / TP
+              <b>
+                {fmt(i.observed.stop)} / {fmt(i.observed.target)}
+              </b>
+            </p>
+          )}
+        </div>
+      )}
+      <div className="j-chips">
+        {keys(stages).map((stage) => (
+          <button
+            key={stage}
+            aria-pressed={s.phase === stage}
+            disabled={!canReview(i, stage)}
+            onClick={() => go(i, stage)}
+          >
+            {stage === 'entry' && !isTrade(i) ? '계획 당시' : stages[stage] + ' 차트'}
+          </button>
+        ))}
+      </div>
+      {h && !canReview(i, 'entry') && <small>최초 체결 시각이 없어 종료 차트만 제공해요.</small>}
+      {s.phase && (
+        <small className="j-foot">
+          {localStamp(s.replay!)} KST까지 마감한 Binance 봉 · 가격은 Gate 기준
+        </small>
+      )}
+      {s.phase === 'holding' && end > start && (
+        <input
+          aria-label="보유 시점"
+          type="range"
+          min={start}
+          max={end}
+          step={Math.min(60000, end - start)}
+          value={s.replay}
+          onChange={(e) => go(i, 'holding', Number(e.target.value))}
+        />
+      )}
+      {plan && r && !('error' in r) && (
+        <>
+          <div className="j-row">
+            <h3>저장한 계획 · {plan.leverage}×</h3>
+            <button className="j-link" onClick={() => calculator(plan)}>
+              계산기로 열기
+            </button>
+          </div>
+          <div className="j-info">
+            <p>
+              진입가 · 수량
+              <b>
+                {fmt(plan.entry)} · {r.quantity} BTC
+              </b>
+            </p>
+            <p>
+              손절 / 익절
+              <b>
+                {fmt(plan.stop)} / {fmt(plan.target)}
+              </b>
+            </p>
+            <p>
+              한도 / 비용 포함 손실
+              <b>
+                {money(plan.budget)} / {money(r.loss)}
+              </b>
+            </p>
+            <p>
+              목표 순손익 / 손익비
+              <b>
+                {money(r.profit)} · 1 : {money(r.netR)}
+              </b>
+            </p>
+            <p>
+              초기증거금 / 필요 잔고
+              <b>
+                {money(r.initial)} / {money(r.orderCost)}
+              </b>
+            </p>
+            {actual && (
+              <p>
+                평단 차이 · 실제 − 계획<b>{amount(actual - plan.entry)}</b>
+              </p>
+            )}
+            {h && (
+              <p>
+                실제 순손익 ÷ 계획 손실<b className={tone(h.pnl)}>{money(h.pnl / r.loss)}R</b>
+              </p>
+            )}
+          </div>
+          {source !== i && source.thesis && <div className="j-hint">계획 근거 · {source.thesis}</div>}
+        </>
+      )}
+      {source !== i && source.invalidation && (
+        <div className="j-hint">계획 무효화 · {source.invalidation}</div>
+      )}
+      {isTrade(i) &&
+        !i.paper &&
+        (i.planId ? (
+          <button className="j-link" onClick={() => save({ planId: undefined })}>
+            계획 연결 해제
+          </button>
+        ) : (
+          !!options.length && (
+            <div className="j-linker">
+              <select aria-label="저장한 계획 선택" value={link} onChange={(e) => choose(e.target.value)}>
+                <option value="">저장한 계획 선택</option>
+                {options.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {localStamp(p.created)} · {caption(p, s.items)} · {fmt(p.plan?.entry)}
+                  </option>
+                ))}
+              </select>
+              <button disabled={!options.some((p) => p.id === link)} onClick={() => save({ planId: link })}>
+                연결
+              </button>
+            </div>
+          )
+        ))}
+      {s.page === 'plan' ? (
+        <>
+          {fields('thesis', '진입 근거', '어떤 구간에서 무엇을 확인했나?')}
+          {fields('invalidation', '무효화 조건', '어디를 넘으면 가설이 깨지는가?')}
+          <h3>진입 유형</h3>
+          <div className="j-chips">
+            {[...new Set([...setupOptions, ...tags])].map((t) => (
+              <button key={t} aria-pressed={tags.includes(t)} onClick={() => change(t)}>
+                {t}
+              </button>
+            ))}
+          </div>
+          <form
+            className="j-linker"
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (custom.trim() && !tags.includes(custom.trim())) change(custom.trim())
+              tag('')
+            }}
+          >
+            <input
+              aria-label="새 유형"
+              placeholder="직접 입력"
+              maxLength={40}
+              value={custom}
+              onChange={(e) => tag(e.target.value)}
+            />
+            <button>추가</button>
+          </form>
+          {fields('memo', '보유 중 메모', '추가 판단, 목표 변경과 이유')}
+        </>
+      ) : (
+        <>
+          <h3>진입 근거</h3>
+          <div className="j-hint">
+            {i.thesis || source.thesis || '진입 근거 탭에서 당시 판단을 적어 주세요.'}
+            {i.invalidation && <p>무효화 · {i.invalidation}</p>}
+            {i.memo && <p>보유 중 · {i.memo}</p>}
+          </div>
+          <h3>계획을 지켰나?</h3>
+          <div className="j-chips">
+            {(['지켰다', '일부 변경', '이탈'] as const).map((v) => (
+              <button
+                key={v}
+                aria-pressed={i.adherence === v}
+                onClick={() => save({ adherence: i.adherence === v ? undefined : v })}
+              >
+                {v}
+              </button>
+            ))}
+          </div>
+          {fields('review', '가설 점검', '실제로 확인된 근거와 놓친 신호')}
+          {fields('lesson', '다음 복기 질문', '같은 자리가 다시 오면 어떤 조건을 확인할까?')}
+        </>
+      )}
+      {!isTrade(i) && !i.paper && (
+        <div className="j-row">
+          <button className="j-link" onClick={() => save({ archived: !i.archived })}>
+            {i.archived ? '계획 복원' : '계획 보관'}
+          </button>
+          {!i.archived && (
+            <button className="j-link" onClick={() => j.save({ ...i, paper: true, openedAt: Date.now() })}>
+              모의매매로 전환
+            </button>
+          )}
+        </div>
+      )}
+      {i.paper && !h && plan && (
+        <>
+          <label>
+            모의 종료가
+            <input inputMode="decimal" value={exit} onChange={(e) => exitPrice(e.target.value)} />
+          </label>
+          <button
+            className="j-primary"
+            disabled={!result}
+            onClick={() => {
+              if (!result || !r || 'error' in r) return
+              const closed = {
+                id: i.id,
+                at: Date.now(),
+                openedAt: start,
+                side: i.side,
+                pnl: result.pnl,
+                fee: -result.fee,
+                funding: 0,
+                entryPrice: plan.entry,
+                exitPrice: Number(exit),
+                quantity: r.quantity,
+              }
+              save({ closed })
+              s.simulate(true)
+              s.show('review', i)
+            }}
+          >
+            모의 종료 {result && amount(result.pnl) + ' USDT'}
+          </button>
+        </>
+      )}
+      {h && sequence.length > 1 && index >= 0 && (
+        <div className="j-row">
+          <button
+            className="j-link"
+            disabled={!sequence[index + 1]}
+            onClick={() => visit(sequence[index + 1])}
+          >
+            ← 이전 거래
+          </button>
+          <button
+            className="j-link"
+            disabled={!sequence[index - 1]}
+            onClick={() => visit(sequence[index - 1])}
+          >
+            다음 거래 →
+          </button>
+        </div>
+      )}
+      <small className="j-foot">변경 내용 자동 저장 · {j.status}</small>
+    </>
+  )
+}
