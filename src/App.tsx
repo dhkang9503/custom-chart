@@ -505,10 +505,10 @@ export default function App() {
   }
   const go:Replay=(i,phase,at)=>{
     cancel()
-    const time=at ?? phaseTime(i,phase)
+    const time=phaseTime(i,phase,Date.now(),at)
     const tf=page.phase && page.item?.id===i.id ? period : i.period
     page.setPhase(phase)
-    page.setHold(at ?? 0)
+    page.setHold(phase === 'holding' ? time : 0)
     patch({period:tf,views:[views[0],journalView(periods[tf],time,window.innerWidth)]})
   }
   function toLive() {

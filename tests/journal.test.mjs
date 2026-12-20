@@ -77,6 +77,75 @@ test('native minute boundaries and replay clock use actual times', () => {
   assert.equal(phaseTime(item, 'exit'), 18000)
 })
 
+test('holding replay keeps the selected instant as live time advances and clamps to corrected boundaries', () => {
+  const item = { ...draft, openedAt: 12000 }
+  const selected = phaseTime(item, 'holding', 24000)
+  assert.equal(phaseTime(item, 'holding', 36000, selected), 18000)
+  assert.equal(phaseTime(item, 'holding', 36000, 21123), 21123)
+  assert.equal(phaseTime(item, 'holding', 36000, 11000), 12000)
+  assert.equal(phaseTime({ ...item, closed: { at: 20000 } }, 'holding', 36000, 21123), 20000)
+})
+
+test('a previous close in the same second is not a new entry, even without close size', () => {
+  for (const side of ['LONG', 'SHORT']) {
+    const add = side === 'LONG' ? 'BUY' : 'SELL'
+    const reduce = side === 'LONG' ? 'SELL' : 'BUY'
+    const history = [{ id: 'prev', side: side === 'LONG' ? 'SHORT' : 'LONG', at: 60000, pnl: 1 }]
+    const snap = {
+      syncedAt: 3000000,
+      position: { side, entryPrice: 50010, quantity: 0.021 },
+      orders: [],
+      history,
+      fills: [
+        { at: 60700, side: add, quantity: 0.08, closedQuantity: null },
+        { at: 1840000, side: add, quantity: 0.01, closedQuantity: 0 },
+        { at: 1840010, side: add, quantity: 0.007, closedQuantity: null },
+        { at: 2000000, side: add, quantity: 0.009, closedQuantity: 0 },
+        { at: 2400000, side: reduce, quantity: 0.005, closedQuantity: 0.005 },
+      ],
+    }
+    const fresh = importGate({ items: [], drawings: [] }, snap, '15m')
+    const trade = fresh.items[1]
+    assert.equal(trade.openedAt, 1840000)
+    assert.equal(bucket(phaseTime(trade, 'entry'), periods['15m']), 1800000)
+    const saved = {
+      ...trade, id: 'original', created: 60700, openedAt: 60700,
+      title: 'test', tags: ['지지'], memo: 'note', planId: draft.id, snapshot: [],
+      observed: { at: 1850000, entry: 50000, quantity: 0.017, stop: 49000, target: 52000 },
+    }
+    const book = { drawings: [], items: [draft, fresh.items[0], saved] }
+    const repaired = importGate(book, snap, '1H')
+    assert.deepEqual(repaired.items, [draft, fresh.items[0], { ...saved, created: 1840000, openedAt: 1840000 }])
+    assert.equal(importGate(repaired, snap, '15m'), repaired)
+    assert.equal(importGate(repaired, { ...snap, fills: snap.fills.slice(2) }, '15m'), repaired)
+    const late = [{ at: 2800000, side: add, quantity: snap.position.quantity }]
+    assert.equal(importGate(repaired, { ...snap, fills: late }, '15m'), repaired)
+  }
+})
+
+test('only the opening portion of a reversal counts and a pure close cannot start a position', () => {
+  const snap = {
+    syncedAt: 120000,
+    position: { side: 'LONG', entryPrice: 50000, quantity: 0.02 },
+    history: [{ id: 'prev', side: 'SHORT', at: 60000, pnl: 1 }],
+    orders: [],
+    fills: [{ at: 60000, side: 'BUY', quantity: 0.05, closedQuantity: 0.03 }],
+  }
+  const book = { items: [], drawings: [] }
+  assert.equal(importGate(book, snap, '15m').items[1].openedAt, 60000)
+  snap.fills = [{ at: 60100, side: 'BUY', quantity: 0.02, closedQuantity: 0.02 }]
+  assert.equal(importGate(book, snap, '15m').items[1].openedAt, snap.syncedAt)
+})
+
+test('closed Gate records use the exchange opening time without duplicating saved notes', () => {
+  const closed = { id: 'closed', side: 'SHORT', openedAt: 80000, at: 90000, pnl: 2 }
+  const saved = { ...draft, openedAt: 50000, closed, memo: 'saved' }
+  const snap = { position: null, history: [closed] }
+  const fixed = importGate({ items: [saved], drawings: [] }, snap, '15m')
+  assert.deepEqual(fixed.items, [{ ...saved, openedAt: 80000 }])
+  assert.equal(importGate(fixed, snap, '15m'), fixed)
+})
+
 test('repeated sync, partial fills, and final close preserve original thesis, initial orders and drawings', () => {
   const snap = {
     syncedAt: 200000,
@@ -84,8 +153,8 @@ test('repeated sync, partial fills, and final close preserve original thesis, in
     orders: [{ kind: 'SL', side: 'BUY', triggerPrice: 46000, closeAll: true }],
     history: [],
     fills: [
-      { at: 155000, side: 'SELL' },
-      { at: 150000, side: 'SELL' },
+      { at: 155000, side: 'SELL', quantity: 0.25 },
+      { at: 150000, side: 'SELL', quantity: 0.75 },
     ],
   }
   const open = importGate({ drawings: [], items: [draft] }, snap, '5m')
