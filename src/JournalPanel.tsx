@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react'
 import { money } from './Calculator.tsx'
+import { PositionRisk } from './PositionRisk.tsx'
 import {
   currentRecord,
   isPaperTrade,
@@ -594,9 +595,9 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
         {isTrade(i) && (
           <div className="j-info">
             <p>
-              평단 → 종료가
+              {pos ? '평단' : '평단 → 종료가'}
               <b>
-                {fmt(actual)} → {fmt(h?.exitPrice)}
+                {fmt(actual)}{!pos && ' → ' + fmt(h?.exitPrice)}
               </b>
             </p>
             <p>
@@ -615,7 +616,9 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
                 </b>
               </p>
             )}
-            {i.observed && (
+            {pos && gate && !s.phase ? (
+              <PositionRisk gate={gate} placement="journal" />
+            ) : i.observed && (
               <p>
                 처음 확인한 SL / TP
                 <b>

@@ -707,6 +707,7 @@ export default function App() {
       <Chart
         key={(journal?'journal':'cycle') + side}
         minute={step<HOUR}
+        hideAmounts={exchange.hidden}
         plans={side===1 && !journal && !calc ? shown : undefined}
         guides={side!==1 ? undefined : calc ? {levels:risk.plan,move:risk.move} : journal ? page.markers() : undefined}
         exchange={side !== 1 || replay || calc ? undefined : journal && exchange.overlay ?
