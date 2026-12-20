@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { HOUR, START, coordinates, drawingColor, extended, toggleExtension } from '../src/model.ts'
+import { HOUR, START, coordinates, drawingColor, extended, periods, toggleExtension } from '../src/model.ts'
 import { hit, render, up } from '../src/draw.ts'
 import { validDrawings } from '../worker/validation.js'
 
@@ -59,6 +59,39 @@ test('Gate uses half-opacity solid entry and dashed full TP/SL lines on both sid
       checkStroke('#50e2ac80', 1, [3, 4])
       checkStroke('#ff718880', 1, [3, 4])
       checkStroke('#50e2ace0', 1.4, [7, 4])
+    }
+  } finally { delete globalThis.window }
+})
+
+test('Gate fills align with the candle wick at every interval and retain the execution price', () => {
+  // Monday 00:00 UTC is also a weekly opening.
+  const t = Date.UTC(2025, 2, 17)
+  const dots = []
+  const ctx = new Proxy({
+    measureText: text => ({width: text.length * 6}),
+    arc(x, y, r) { if (r === 3) dots.push([x, y]) },
+  }, {get: (o, k) => o[k] ?? (() => {})})
+  globalThis.window = {devicePixelRatio: 2}
+  try {
+    for (const step of Object.values(periods)) {
+      const co = coordinates(600, 320, {center: t, span: 20 * step}, {mid: 100, range: 40}, step)
+      const fills = [
+        {at: t + step / 2, price: 100, side: 'BUY'},
+        {at: t + step - 1, price: 105, side: 'SELL'},
+        {at: t + step, price: 98, side: 'BUY'},
+      ]
+      const paint = hidden => {
+        dots.length = 0
+        render({getContext: () => ctx}, {
+          co, step, anchors: [], drawings: [],
+          bars: [t, t + step].map(t => ({t, o: 100, c: 102, l: 98, h: 104, v: 1})),
+          exchange: {fills, orders: [], hidden},
+        })
+      }
+      paint([])
+      assert.deepEqual(dots, [[co.x(t), co.y(100)], [co.x(t), co.y(105)], [co.x(t + step), co.y(98)]])
+      paint(['fills'])
+      assert.deepEqual(dots, [])
     }
   } finally { delete globalThis.window }
 })

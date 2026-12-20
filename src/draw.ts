@@ -415,7 +415,7 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
     }
     const cells = new Set<string>()
     if (!hidden.includes('fills')) for (const f of exchange.fills) {
-      const at = co.xy({ t: f.at, p: f.price })
+      const at = co.xy({ t: f.at, p: f.price, snapped: true })
       if (at.x < 0 || at.x > w || at.y < 0 || at.y > h) continue
       const key = [Math.round(at.x / 8), Math.round(at.y / 8), f.side].join('/')
       if (cells.has(key)) continue
