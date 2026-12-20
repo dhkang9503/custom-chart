@@ -318,6 +318,38 @@
   min-height: 28px;
   padding-inline: 3px;
 }
+.j-side .j-delete {
+  color: #ff8d9c;
+  gap: 4px;
+}
+.j-side .j-paper-delete {
+  width: min(370px, 94vw);
+  margin: auto;
+  padding: 18px 18px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: keep-all;
+}
+.j-side .j-paper-delete h2 {
+  font-size: 16px;
+  margin-bottom: 10px;
+}
+.j-paper-delete p {
+  margin-top: 8px;
+  color: #b6c6da;
+}
+.j-paper-delete p[role=alert] {
+  color: #ff8d9c;
+}
+.j-paper-delete .box-save {
+  padding: 14px 0;
+  margin-top: 14px;
+}
+.j-paper-delete .j-confirm-delete {
+  color: #ffabb5;
+  background: #472534;
+  border: 1px solid #904656;
+}
 .j-side .j-primary {
   width: 100%;
   color: #1f170d;

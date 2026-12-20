@@ -32,6 +32,8 @@ export type JournalItem = {
 export type Book = { drawings: Drawing[]; items: JournalItem[] }
 export const emptyBook: Book = { drawings: [], items: [] }
 export const isTrade = (i: JournalItem) => !!i.observed || !!i.closed
+export const isPaperTrade = (i: JournalItem) =>
+  i.paper === true && !!i.plan && !i.observed && (!i.closed || i.closed.id === i.id)
 export const startAt = (i: JournalItem) => i.openedAt || i.closed?.openedAt || i.created
 export const planOf = (i: JournalItem, items: JournalItem[]) => items.find((p) => p.id === i.planId) ?? i
 export const sideName = (s: JournalItem['side']) => (s === 'LONG' ? '롱' : '숏')

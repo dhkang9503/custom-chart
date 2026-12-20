@@ -6,6 +6,7 @@ import {
   emptyBook,
   importGate,
   isItem,
+  isPaperTrade,
   journalView,
   pendingNotes,
   same,
@@ -83,6 +84,36 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
     const current = latest.current
     const i = current.items.findIndex((v) => v.id === item.id)
     put({ ...current, items: i < 0 ? [item, ...current.items] : current.items.with(i, item) })
+  }
+  async function removePaper(item: JournalItem) {
+    const current = latest.current
+    if (!isPaperTrade(item) || !same(current.items.find(i => i.id === item.id), item))
+      return '기록이 바뀌었어요. 닫고 다시 확인해 주세요.'
+    if (current.items.some(i => i.planId === item.id)) return '다른 거래와 연결된 계획은 삭제할 수 없어요.'
+    const keep = (i: JournalItem) => i.id !== item.id
+    if (!shared) {
+      put({ ...current, items: current.items.filter(keep) })
+      return
+    }
+    const saved = base.current
+    if (!member || !ready || blocked.current || busy.current || !same(saved.items.find(i => i.id === item.id), item))
+      return '공유 저장이 끝나면 다시 시도해 주세요.'
+    // Keep the row visible until the room acknowledges this exact deletion.
+    busy.current = true
+    try {
+      const response = await postRoom(member, 'journalDeletePaper', { id: item.id, revision: saved.revision })
+      const result = await response.json()
+      if (response.status === 409) {
+        accept(result)
+        return '다른 기기에서 일지가 바뀌었어요. 닫고 다시 확인해 주세요.'
+      }
+      if (!response.ok || result.removed !== item.id || result.revision !== saved.revision + 1) throw Error()
+      accept({ ...saved, revision: result.revision, items: saved.items.filter(keep) })
+    } catch {
+      return '삭제 결과를 확인하지 못했어요. 공유 상태를 확인해 주세요.'
+    } finally {
+      busy.current = false
+    }
   }
   useEffect(() => {
     try {
@@ -227,6 +258,8 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
     setDoc,
     items: book.items,
     save,
+    removePaper,
+    shared,
     status,
     ready,
     epoch,

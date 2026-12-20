@@ -144,11 +144,12 @@ test('simultaneous imports reapply only automatic rows and keep human notes', ()
   assert.equal(importGate(book, live, '15m'), book)
 })
 
-test('journal private CAS never rewrites the existing room, even on stale saves', async () => {
+function journalRoom() {
   const data = new Map()
   const tx = {
     get: async (k) => structuredClone(data.get(k)),
     put: async (k, v) => data.set(k, structuredClone(v)),
+    delete: async (k) => data.delete(k),
     list: async ({ prefix }) => new Map([...data].filter(([k]) => k.startsWith(prefix))),
   }
   const room = new DrawingRoom({ storage: { transaction: (fn) => fn(tx) } })
@@ -159,6 +160,35 @@ test('journal private CAS never rewrites the existing room, even on stale saves'
         body: JSON.stringify({ action, key: 'a'.repeat(32), ...fields }),
       }),
     )
+  return { data, send }
+}
+
+test('only a current, unlinked paper trade may be deleted, leaving all other room data intact', async () => {
+  const { send } = journalRoom()
+  await send('create')
+  const active = { ...draft, id: 'active', paper: true }
+  const closed = { ...active, id: 'finished', closed: { id: 'finished', side: 'SHORT', at: 23456789, pnl: 12 } }
+  const linked = { ...active, id: 'linked' }
+  const gate = { ...closed, id: 'gate', paper: false, planId: linked.id }
+  const drawings = [{ id: 'old', side: 1, tool: 'horizontal', points: [{ t: 1234, p: 40000 }] }]
+  const kept = [draft, gate, linked]
+  const changes = [...kept, active, closed]
+  assert.equal((await send('journalSave', { revision: 0, changes, drawings })).status, 200)
+  const remove = (id, revision, extra = {}) => send('journalDeletePaper', { id, revision, ...extra })
+  assert.equal((await remove(active.id, 1, { key: 'b'.repeat(32) })).status, 403)
+  for (const id of [draft.id, gate.id, linked.id, 'unknown', '../room'])
+    assert.equal((await remove(id, 1, { paper: true })).status, 400)
+  assert.equal((await remove(active.id, 0)).status, 409)
+  assert.deepEqual(await (await send('journalRead')).json(), { revision: 1, drawings, items: changes })
+  assert.deepEqual(await (await remove(active.id, 1)).json(), { removed: active.id, revision: 2 })
+  assert.equal((await send('journalSave', { revision: 1, changes: [active] })).status, 409)
+  assert.equal((await remove(closed.id, 1)).status, 409)
+  assert.equal((await remove(closed.id, 2)).status, 200)
+  assert.deepEqual(await (await send('journalRead')).json(), { revision: 3, drawings, items: kept })
+})
+
+test('journal private CAS never rewrites the existing room, even on stale saves', async () => {
+  const { data, send } = journalRoom()
   const item = { id: 'old', side: 1, tool: 'horizontal', points: [{ t: 1234, p: 40000 }] }
   await send('create')
   await send('save', { drawings: [item], revision: 1 })
