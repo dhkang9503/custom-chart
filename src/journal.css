@@ -237,6 +237,10 @@
   border-color: #436889;
   background: #1b3349;
 }
+.j-linker button {
+  flex: none;
+  white-space: nowrap;
+}
 .j-info {
   padding: 12px 0;
   border-block: 1px solid var(--border);
@@ -286,19 +290,57 @@
   overflow-wrap: anywhere;
   font-size: 12px;
 }
-.j-card {
-  padding: 12px 10px;
-  width: 100%;
-  background: #172130;
-  border: 1px solid var(--border);
-  border-radius: 9px;
+.j-group {
+  --inset: 12px;
+  background: #151f2d;
+  border: 1px solid #324156;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.j-group-title {
+  min-height: 38px;
+  padding: 4px var(--inset);
+  background: #1d2a3c;
+}
+.j-group-title h3 {
+  overflow-wrap: anywhere;
+}
+.j-group-body {
+  display: grid;
+  grid-template-columns: var(--inset) minmax(0, 1fr) var(--inset);
+}
+.j-group-body > * {
+  grid-column: 2;
+  margin-bottom: 11px;
+}
+.j-group-body > :first-child {
+  margin-top: 11px;
+}
+.j-group :is(.j-info, .j-hint, .j-banner) {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+.j-group .j-hint p {
+  margin-top: 6px;
+}
+/* Trade rows fill the box so the entire row is clickable. */
+.j-group-body > .j-card {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 11px var(--inset);
+  border-radius: 0;
+  background: transparent;
   text-align: left;
   font-size: 13px;
   white-space: normal;
   color: #d9e5f6;
 }
 .j-card + .j-card {
-  margin-top: 7px;
+  border-top: 1px solid var(--border);
+}
+.j-group-body > .j-card:is(:hover, :focus-visible) {
+  background: #223147;
 }
 .j-card span {
   flex: 1;
@@ -311,6 +353,12 @@
 .j-card svg {
   color: #7487a1;
   width: 15px;
+}
+.j-card b {
+  flex-shrink: 0;
+}
+.j-stack .j-group {
+  --inset: 10px;
 }
 .j-side .j-link {
   color: var(--blue);

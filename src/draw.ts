@@ -46,6 +46,9 @@ function line(ctx: Ctx, a: XY, b: XY, color: string, width = 1, dash: number[] =
   ctx.stroke()
   ctx.setLineDash([])
 }
+function priceLine(ctx: Ctx, w: number, y: number, tint: string) {
+  line(ctx, { x: 0, y }, { x: w, y }, tint + 'a0', 1, [3, 4])
+}
 function text(
   ctx: Ctx,
   label: string,
@@ -403,7 +406,10 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
           y: y < 0 ? 11 : h - 11,
           tint,
         })
-      } else guide(pos.entryPrice, side, tint, [8, 3])
+      } else {
+        priceLine(ctx, w, y, tint)
+        tags.push({ label: side + ' ' + price(pos.entryPrice, Number.isInteger(pos.entryPrice) ? 0 : 1), y, tint })
+      }
     }
     const cells = new Set<string>()
     if (!hidden.includes('fills')) for (const f of exchange.fills) {
@@ -634,7 +640,7 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag
     ctx.clip('evenodd')
   }
   if (last && lastY >= 0 && lastY <= h)
-    line(ctx, { x: 0, y: lastY }, { x: w, y: lastY }, (last.c >= last.o ? up : down) + 'a0', 1, [3, 4])
+    priceLine(ctx, w, lastY, last.c >= last.o ? up : down)
   for (const d of drawings) if (d.tool !== 'box') paintDrawing(ctx, d, co, d.id === selected, step)
   const occupied = paintPlans(ctx, co, options.plans ?? [], options.preview, options.exchange, options.orderTags)
   for (const d of boxes) if (d.id === selected) {
