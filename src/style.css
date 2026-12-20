@@ -83,12 +83,11 @@ svg {
   flex-shrink: 0;
 }
 main {
+  width: 100%;
   height: 100vh;
   height: 100dvh;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
     env(safe-area-inset-left);
-  max-width: 2200px;
-  margin: auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
