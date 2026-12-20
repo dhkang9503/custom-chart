@@ -526,13 +526,8 @@ function paintVolumeZones(ctx: Ctx, co: Coords, zones: VolumeZone[]) {
     ctx.fillStyle = color + strength
     ctx.fillRect(0, top, co.w, height)
     // Keep both edge marks visible even where the two profiles overlap.
-    const major = zone.source === 'fourHour'
     ctx.fillStyle = color + 'bb'
-    ctx.fillRect(major ? 1 : 5, top, 3, height)
-    if (major) {
-      for (const y of [top, end])
-        line(ctx, {x: 0, y}, {x: co.w, y}, color + '58', 1, [8, 5])
-    }
+    ctx.fillRect(zone.source === 'fourHour' ? 1 : 5, top, 3, height)
     if (zone.poc !== undefined) {
       const y = co.y(zone.poc)
       line(ctx, {x: 0, y}, {x: co.w, y}, color + 'bf', 1, [2, 4])
