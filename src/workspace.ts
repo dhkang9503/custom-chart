@@ -78,6 +78,7 @@ export function validate(value: unknown): value is Workspace {
       (d) =>
         d &&
         Object.hasOwn(pointCount, d.tool) &&
+        (d.tone === undefined || (d.tool !== 'box' && isBoxTone(d.tone))) &&
         (d.boxTone === undefined || (d.tool === 'box' && isBoxTone(d.boxTone))) &&
         (d.boxLabel === undefined || (d.tool === 'box' && validBoxLabel(d.boxLabel))) &&
         Array.isArray(d.points) &&

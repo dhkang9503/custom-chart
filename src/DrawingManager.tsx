@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Eye, EyeOff, Lock, Unlock, Palette, Trash2, X } from 'lucide-react'
-import { boxCaption, boxColor, price, type Drawing } from './model.ts'
+import { boxCaption, drawingColor, price, type Drawing } from './model.ts'
 import type { useLocalList } from './preferences.ts'
 
 type List = ReturnType<typeof useLocalList<string>>
@@ -59,7 +59,7 @@ export function DrawingManager({ drawings, locked, hidden, globalLock, shared, c
             const fixed = locked.has(d.id)
             return <div key={d.id} className="layer-row" data-hidden={hidden.has(d.id)}>
               <div className="layer-name">
-                <strong style={tool === 'box' ? {color:boxColor(d)} : undefined}>{title}</strong>
+                <strong style={{color:drawingColor(d)}}>{title}</strong>
                 <small>{values}</small>
               </div>
               {deleting === d && !globalLock && !fixed ? <>
@@ -68,8 +68,8 @@ export function DrawingManager({ drawings, locked, hidden, globalLock, shared, c
                   {shared ? '공유 삭제 확인' : '삭제 확인'}
                 </button>
               </> : <>
-                {tool === 'box' && <button disabled={globalLock || fixed} aria-label={label + ' 편집'}
-                  onClick={() => edit(d)}><Palette /></button>}
+                <button disabled={globalLock || fixed} aria-label={label + ' 편집'}
+                  onClick={() => edit(d)}><Palette /></button>
                 {toggle([d], label)}
                 <button aria-label={label + (fixed ? ' 잠금 해제' : ' 잠금')} aria-pressed={fixed}
                   onClick={() => locked.change([d.id], !fixed)}>{fixed ? <Lock /> : <Unlock />}</button>
