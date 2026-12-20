@@ -106,6 +106,7 @@ import { useJournal } from './useJournal.ts'
 import { JournalPanel, JournalBar, useJournalPage, type Replay } from './JournalPanel.tsx'
 import { CalculatorPanel, useRisk } from './Calculator.tsx'
 import { journalView, phaseTime, type JournalItem } from './journal.ts'
+import { replayBars } from './replay.ts'
 import { direction, type RiskPlan } from './risk.ts'
 
 const tools = {
@@ -208,9 +209,9 @@ export default function App() {
   const toastTimer = useRef(0)
   const data = useMemo(() => {
     const all = aggregate(feed.data,step)
-    if (replay) all[1]=all[1].filter(bar=>bar.t+step<=replay)
+    if (replay) all[1] = replayBars(all[1], step, replay, page.includeBar)
     return all
-  }, [feed.data, step,replay])
+  }, [feed.data, step, replay, page.includeBar])
   const recent = feed.data.at(-1)
   const dayOpen = recent && closest(hourly.data, bucket(recent.t, DAY))
   const change = recent && dayOpen ? (recent.c / dayOpen.o - 1) * 100 : 0

@@ -423,24 +423,55 @@
   color: inherit;
   background: #27364a;
 }
-.trade-mark {
+.j-replay-mode {
+  margin-bottom: 5px;
+  min-height: 26px;
+}
+.trade-guide button:disabled {
+  background: #101b2c80;
+  border-left-width: 2px;
+  text-shadow: 0 1px 3px #080f1c;
+  opacity: 0.87;
+}
+.trade-guide > div:has(button:disabled) i {
+  opacity: 0.43;
+}
+.trade-event.entry {
+  color: #90d5ff;
+}
+.trade-event.exit {
+  color: #ffd182;
+}
+.trade-event > * {
   position: absolute;
+  transform: translate(-50%, -50%);
+}
+.trade-event .trade-gap {
+  transform: translateX(-50%);
+  border-left: 1px dashed currentColor;
+  opacity: 0.58;
+}
+.trade-mark {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: #ffd182;
-  border: 1px solid #795631;
-  transform: translate(-50%, -50%);
+  background: color-mix(in srgb, currentColor 20%, transparent);
+  border: 1.5px solid currentColor;
+  box-shadow: 0 0 0 1px #070d1877;
+  opacity: 0.86;
 }
-.trade-mark b {
-  position: absolute;
-  top: 11px;
-  left: -10px;
-  background: #312519;
-  color: #ffd182;
+.trade-event b {
+  background: #0a142683;
+  color: inherit;
   font-size: 11px;
+  font-weight: 650;
   white-space: nowrap;
-  padding: 2px 5px;
+  text-shadow: 0 1px 3px #010615;
+  line-height: 16px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  opacity: 0.9;
 }
 .desk .j-stack {
   flex-direction: column;

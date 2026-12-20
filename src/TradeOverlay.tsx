@@ -1,12 +1,14 @@
 import { useRef, type PointerEvent } from 'react'
-import { clamp, price, type coordinates } from './model.ts'
+import { clamp, price, type Candle, type Coords } from './model.ts'
+import { tradeMarks, type TradePoint } from './replay.ts'
+import { localStamp } from './journal.ts'
 import type { Levels } from './risk.ts'
 
 type Key = keyof Levels
 export type Guides = {
   levels: Partial<Levels>
   move?: (key: Key, n: number) => void
-  points?: { name: string; t: number; p: number }[]
+  points?: TradePoint[]
 }
 
 const styles = {
@@ -15,7 +17,17 @@ const styles = {
   entry: ['진입', '#87d3ff'],
 } as const
 
-export function TradeOverlay({ guides, co }: { guides: Guides; co: ReturnType<typeof coordinates> }) {
+export function TradeOverlay({
+  guides,
+  co,
+  bars,
+  step,
+}: {
+  guides: Guides
+  co: Coords
+  bars: Candle[]
+  step: number
+}) {
   const drag = useRef<{ id: number; y: number; price: number; unit: number } | undefined>(undefined)
   const { levels, move, points = [] } = guides
   const { w, h } = co
@@ -68,13 +80,25 @@ export function TradeOverlay({ guides, co }: { guides: Guides; co: ReturnType<ty
           </div>
         )
       })}
-      {points.map(({ name, t, p }, i) => {
-        const left = co.x(t),
-          top = co.y(p)
-        return left < 0 || left > w || top < 0 || top > h ? null : (
-          <span className="trade-mark" key={i} style={{ left, top }} title={name + ' ' + price(p)}>
-            <b>{name}</b>
-          </span>
+      {tradeMarks(points, bars, co, step).map(({ point, x, y, wick, labelX, labelY }) => {
+        const { name, p, t } = point
+        const description = name + ' ' + localStamp(t) + ' KST · ' + price(p)
+        return (
+          <div
+            role="img"
+            aria-label={description}
+            className={'trade-event ' + (name === '진입' ? 'entry' : 'exit')}
+            key={name}
+          >
+            {Math.abs(wick - y) > 4 && (
+              <span
+                className="trade-gap"
+                style={{ left: x, top: Math.min(y, wick), height: Math.abs(wick - y) }}
+              />
+            )}
+            <span className="trade-mark" style={{ left: x, top: y }} />
+            <b style={{ left: labelX, top: labelY }}>{name}</b>
+          </div>
         )
       })}
     </div>
