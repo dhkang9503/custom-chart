@@ -58,7 +58,7 @@ test('4H profile uses 14 days of closed UTC groups, excluding gaps and future re
   assert.deepEqual(fourHourBars([], end), [])
 })
 
-test('both profiles paint behind candles with distinct colors, strength and POC lines', () => {
+test('both profiles paint shaded zones behind candles and only stroke their POC', () => {
   const events = []
   const ctx = new Proxy({
     measureText: () => ({width: 20}),
@@ -78,7 +78,8 @@ test('both profiles paint behind candles with distinct colors, strength and POC 
     for (const {color} of Object.values(profiles)) {
       for (const alpha of ['2e', '1f', '0f'])
         assert.ok(events.slice(0, candle).some(e => e[0] === color + alpha && e[3] === co.w))
-      assert.deepEqual(events.filter(e => e[0] === color + 'bf'), [[color + 'bf', [2, 4]]])
+      const strokes = events.filter(([style, dash]) => Array.isArray(dash) && style.startsWith(color))
+      assert.deepEqual(strokes, [[color + 'bf', [2, 4]]])
     }
   } finally { delete globalThis.window }
 })
