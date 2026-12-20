@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
   BookOpen,
@@ -186,6 +186,28 @@ export function JournalBar({ state, go, now, calculating }: {
   )
 }
 
+function JournalGroup({
+  title,
+  action,
+  children,
+}: {
+  title?: string
+  action?: ReactNode
+  children: ReactNode
+}) {
+  return (
+    <section className="j-group" aria-label={title}>
+      {title && (
+        <div className="j-row j-group-title">
+          <h3>{title}</h3>
+          {action}
+        </div>
+      )}
+      <div className="j-group-body">{children}</div>
+    </section>
+  )
+}
+
 type Props = {
   journal: Journal
   state: PageState
@@ -278,68 +300,54 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
           <Detail key={item.id} {...{ item, j, s, gate, go, plans, calculator }} />
         ) : page === 'plan' ? (
           <>
-            <div className="j-row">
-              <h3>현재 포지션</h3>
-              <small>Gate · 조회 전용</small>
-            </div>
-            {live.map(row)}
-            {!live.length && (
-              <p className="j-hint">
-                {gate ? '보유 중인 BTCUSDT 포지션이 없어요.' : 'Gate 연결 시 진입과 종료 내역이 표시돼요.'}
-              </p>
-            )}
-            <div className="j-row">
-              <h3>매매 계획</h3>
-              <button className="j-link" onClick={() => archive(!archived)}>
-                {archived ? '진행 중 보기' : '보관함'}
+            <JournalGroup title="현재 포지션" action={<small>Gate · 조회 전용</small>}>
+              {live.map(row)}
+              {!live.length && (
+                <p className="j-hint">
+                  {gate ? '보유 중인 BTCUSDT 포지션이 없어요.' : 'Gate 연결 시 진입과 종료 내역이 표시돼요.'}
+                </p>
+              )}
+            </JournalGroup>
+            <JournalGroup
+              title="매매 계획"
+              action={
+                <button className="j-link" onClick={() => archive(!archived)}>
+                  {archived ? '진행 중 보기' : '보관함'}
+                </button>
+              }
+            >
+              {plans.filter((i) => !!i.archived === archived).map(row)}
+              {!plans.some((i) => !!i.archived === archived) && (
+                <p className="j-hint">
+                  {archived
+                    ? '보관된 계획이 없어요.'
+                    : '진입 전 가격과 손실 한도를 정해 두면 체결 후 비교할 수 있어요.'}
+                </p>
+              )}
+              <button className="j-primary" onClick={() => calculator()}>
+                <Calculator />새 계획 계산
               </button>
-            </div>
-            {plans.filter((i) => !!i.archived === archived).map(row)}
-            {!plans.some((i) => !!i.archived === archived) && (
-              <p className="j-hint">
-                {archived
-                  ? '보관된 계획이 없어요.'
-                  : '진입 전 가격과 손실 한도를 정해 두면 체결 후 비교할 수 있어요.'}
-              </p>
-            )}
-            <button className="j-primary" onClick={() => calculator()}>
-              <Calculator />새 계획 계산
-            </button>
+            </JournalGroup>
             {!!completed.length && (
-              <>
-                <div className="j-row">
-                  <h3>최근 종료</h3>
+              <JournalGroup
+                title="최근 종료"
+                action={
                   <button className="j-link" onClick={() => show('review')}>
                     전체 보기
                   </button>
-                </div>
+                }
+              >
                 {completed.slice(0, 3).map(row)}
-              </>
+              </JournalGroup>
             )}
           </>
         ) : (
           <>
-            <div className="j-chips">
-              {[false, true].map((v) => (
-                <button
-                  key={String(v)}
-                  aria-pressed={v === s.paper}
-                  onClick={() => {
-                    s.simulate(v)
-                    s.filterBy('')
-                  }}
-                >
-                  {v ? '모의매매' : 'Gate 실거래'}
-                </button>
-              ))}
-            </div>
-            {j.importIssue && !s.paper && (
-              <small>전체 내역 조회 지연 · 저장된 거래와 최근 동기화 내역 기준</small>
-            )}
-            <Stats items={completed} all={items} state={s} />
-            <h3>{activeFilter || '전체'} 종료 내역</h3>
-            {completed.filter((i) => !activeFilter || tagsOf(i, items).includes(activeFilter)).map(row)}
-            {!completed.length && <div className="j-hint">종료된 거래가 없어요.</div>}
+            <Stats items={completed} all={items} state={s} importIssue={j.importIssue} />
+            <JournalGroup title={(activeFilter || '전체') + ' 종료 내역'}>
+              {completed.filter((i) => !activeFilter || tagsOf(i, items).includes(activeFilter)).map(row)}
+              {!completed.length && <div className="j-hint">종료된 거래가 없어요.</div>}
+            </JournalGroup>
           </>
         )}
       </div>
@@ -350,7 +358,17 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
 function tagsOf(i: JournalItem, all: JournalItem[]) {
   return i.tags ?? planOf(i, all).tags ?? []
 }
-function Stats({ items, all, state: s }: { items: JournalItem[]; all: JournalItem[]; state: PageState }) {
+function Stats({
+  items,
+  all,
+  state: s,
+  importIssue,
+}: {
+  items: JournalItem[]
+  all: JournalItem[]
+  state: PageState
+  importIssue: boolean
+}) {
   // Include linked drafts for risk lookup, never include them as trades.
   const tags = [...new Set(items.flatMap((i) => tagsOf(i, all)))]
   const filter = tags.includes(s.filter) ? s.filter : ''
@@ -358,51 +376,66 @@ function Stats({ items, all, state: s }: { items: JournalItem[]; all: JournalIte
   const summary = metrics([...included, ...all.filter((i) => !isTrade(i))])
   return (
     <>
-      <div className="j-row">
-        <h3>종료 거래 {summary.n}건</h3>
-        <small>수수료·펀딩 반영</small>
-      </div>
-      <div className="j-chips">
-        {['', ...tags].map((t) => (
-          <button key={t} aria-pressed={filter === t} onClick={() => s.filterBy(t)}>
-            {t || '전체'}
-          </button>
-        ))}
-      </div>
+      <JournalGroup title={`종료 거래 ${summary.n}건`} action={<small>수수료·펀딩 반영</small>}>
+        <div className="j-chips">
+          {[false, true].map((v) => (
+            <button
+              key={String(v)}
+              aria-pressed={v === s.paper}
+              onClick={() => {
+                s.simulate(v)
+                s.filterBy('')
+              }}
+            >
+              {v ? '모의매매' : 'Gate 실거래'}
+            </button>
+          ))}
+        </div>
+        {importIssue && !s.paper && <small>전체 내역 조회 지연 · 저장된 거래와 최근 동기화 내역 기준</small>}
+
+        <div className="j-chips">
+          {['', ...tags].map((t) => (
+            <button key={t} aria-pressed={filter === t} onClick={() => s.filterBy(t)}>
+              {t || '전체'}
+            </button>
+          ))}
+        </div>
+      </JournalGroup>
       {s.page === 'stats' && (
         <>
-          <div className="j-banner">
-            <div>
-              <small>순손익 · USDT</small>
-              <strong className={tone(summary.pnl)}>{amount(summary.pnl)}</strong>
+          <JournalGroup title="거래 성과">
+            <div className="j-banner">
+              <div>
+                <small>순손익 · USDT</small>
+                <strong className={tone(summary.pnl)}>{amount(summary.pnl)}</strong>
+              </div>
+              <div>
+                <small>승률</small>
+                <strong>{summary.n ? money(summary.win) + '%' : '—'}</strong>
+              </div>
             </div>
-            <div>
-              <small>승률</small>
-              <strong>{summary.n ? money(summary.win) + '%' : '—'}</strong>
+            <div className="j-info">
+              <p>
+                거래당 평균<b>{money(summary.average)}</b>
+              </p>
+              <p>
+                거래 수수료 / 펀딩
+                <b>
+                  {money(summary.fees)} / {amount(summary.funding)}
+                </b>
+              </p>
+              <p>
+                계획 준수
+                <b>{summary.rated ? summary.kept + ' / 평가한 ' + summary.rated + '건' : '평가 전'}</b>
+              </p>
+              <p>
+                평균 실현 손익비 · 계획 연결 {summary.measured}건
+                <b>{summary.measured ? money(summary.meanR) + 'R' : '—'}</b>
+              </p>
             </div>
-          </div>
-          <div className="j-info">
-            <p>
-              거래당 평균<b>{money(summary.average)}</b>
-            </p>
-            <p>
-              거래 수수료 / 펀딩
-              <b>
-                {money(summary.fees)} / {amount(summary.funding)}
-              </b>
-            </p>
-            <p>
-              계획 준수
-              <b>{summary.rated ? summary.kept + ' / 평가한 ' + summary.rated + '건' : '평가 전'}</b>
-            </p>
-            <p>
-              평균 실현 손익비 · 계획 연결 {summary.measured}건
-              <b>{summary.measured ? money(summary.meanR) + 'R' : '—'}</b>
-            </p>
-          </div>
+          </JournalGroup>
           {!!tags.length && (
-            <>
-              <h3>진입 유형별 순손익</h3>
+            <JournalGroup title="진입 유형별 순손익">
               {tags.map((t) => {
                 const v = metrics(items.filter((i) => tagsOf(i, all).includes(t)))
                 return (
@@ -416,7 +449,7 @@ function Stats({ items, all, state: s }: { items: JournalItem[]; all: JournalIte
                 )
               })}
               <small>한 거래에 여러 유형을 붙이면 각 유형에 포함돼요.</small>
-            </>
+            </JournalGroup>
           )}
         </>
       )}
@@ -508,6 +541,15 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
   )
   const change = (t: string) =>
     save({ tags: tags.includes(t) ? tags.filter((a) => a !== t) : [...tags, t].slice(0, 25) })
+  const linkedPlan = isTrade(i) && !i.paper && i.planId && (
+    <>
+      {source !== i && source.thesis && <div className="j-hint">계획 근거 · {source.thesis}</div>}
+      {source !== i && source.invalidation && <div className="j-hint">계획 무효화 · {source.invalidation}</div>}
+      <button className="j-link" onClick={() => save({ planId: undefined })}>
+        계획 연결 해제
+      </button>
+    </>
+  )
   return (
     <>
       <div className="j-row">
@@ -524,116 +566,119 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
         )}
       </div>
       {deleting && <PaperDelete item={deleting} j={j} cancel={() => confirmDelete(undefined)} />}
-      <div className="j-title">
-        <b className={i.side === 'LONG' ? 'green' : 'red'}>{sideName(i.side)}</b>
-        <input
-          aria-label="기록 제목"
-          maxLength={70}
-          value={i.title ?? ''}
-          placeholder={caption(i, s.items)}
-          onChange={(e) => save({ title: e.target.value })}
-        />
-      </div>
-      {h && (
-        <div className="j-banner">
-          <div>
-            <small>순손익 · USDT</small>
-            <strong className={tone(h.pnl)}>{amount(h.pnl)}</strong>
-          </div>
-          <div>
-            <small>보유 시간</small>
-            <strong>
-              {i.openedAt || i.paper ? Math.max(0, Math.round((end - start) / 60000)) + '분' : '—'}
-            </strong>
-          </div>
+      <JournalGroup>
+        <div className="j-title">
+          <b className={i.side === 'LONG' ? 'green' : 'red'}>{sideName(i.side)}</b>
+          <input
+            aria-label="기록 제목"
+            maxLength={70}
+            value={i.title ?? ''}
+            placeholder={caption(i, s.items)}
+            onChange={(e) => save({ title: e.target.value })}
+          />
         </div>
-      )}
-      {isTrade(i) && (
-        <div className="j-info">
-          <p>
-            평단 → 종료가
-            <b>
-              {fmt(actual)} → {fmt(h?.exitPrice)}
-            </b>
-          </p>
-          <p>
-            체결 수량<b>{quantity ?? '—'} BTC</b>
-          </p>
-          {pos && (
+        {h && (
+          <div className="j-banner">
+            <div>
+              <small>순손익 · USDT</small>
+              <strong className={tone(h.pnl)}>{amount(h.pnl)}</strong>
+            </div>
+            <div>
+              <small>보유 시간</small>
+              <strong>
+                {i.openedAt || i.paper ? Math.max(0, Math.round((end - start) / 60000)) + '분' : '—'}
+              </strong>
+            </div>
+          </div>
+        )}
+        {isTrade(i) && (
+          <div className="j-info">
             <p>
-              미실현 손익<b className={tone(pos.unrealizedPnl)}>{amount(pos.unrealizedPnl)}</b>
-            </p>
-          )}
-          {h && (
-            <p>
-              수수료 / 펀딩
+              평단 → 종료가
               <b>
-                {money(h.fee)} / {money(h.funding)}
+                {fmt(actual)} → {fmt(h?.exitPrice)}
               </b>
             </p>
-          )}
-          {i.observed && (
             <p>
-              처음 확인한 SL / TP
-              <b>
-                {fmt(i.observed.stop)} / {fmt(i.observed.target)}
-              </b>
+              체결 수량<b>{quantity ?? '—'} BTC</b>
             </p>
-          )}
+            {pos && (
+              <p>
+                미실현 손익<b className={tone(pos.unrealizedPnl)}>{amount(pos.unrealizedPnl)}</b>
+              </p>
+            )}
+            {h && (
+              <p>
+                수수료 / 펀딩
+                <b>
+                  {money(h.fee)} / {money(h.funding)}
+                </b>
+              </p>
+            )}
+            {i.observed && (
+              <p>
+                처음 확인한 SL / TP
+                <b>
+                  {fmt(i.observed.stop)} / {fmt(i.observed.target)}
+                </b>
+              </p>
+            )}
+          </div>
+        )}
+        <div className="j-chips">
+          {keys(stages).map((stage) => (
+            <button
+              key={stage}
+              aria-pressed={s.phase === stage}
+              disabled={!canReview(i, stage)}
+              onClick={() => go(i, stage)}
+            >
+              {stage === 'entry' && !isTrade(i) ? '계획 당시' : stages[stage] + ' 차트'}
+            </button>
+          ))}
         </div>
-      )}
-      <div className="j-chips">
-        {keys(stages).map((stage) => (
-          <button
-            key={stage}
-            aria-pressed={s.phase === stage}
-            disabled={!canReview(i, stage)}
-            onClick={() => go(i, stage)}
-          >
-            {stage === 'entry' && !isTrade(i) ? '계획 당시' : stages[stage] + ' 차트'}
-          </button>
-        ))}
-      </div>
-      {h && !canReview(i, 'entry') && <small>최초 체결 시각이 없어 종료 차트만 제공해요.</small>}
-      {s.phase && (
-        <div>
-          {s.execution && (
-            <label className="j-check j-replay-mode">
-              <input
-                type="checkbox"
-                checked={s.includeBar}
-                onChange={(e) => s.setIncludeExecutionBar(e.target.checked)}
-              />
-              해당 봉 포함
-            </label>
-          )}
-          <small className="j-foot">
-            {localStamp(s.replay!)} KST ·{' '}
-            {s.includeBar ? '체결 이후 같은 봉의 움직임까지 표시' : '이 시각까지 마감된 봉만 표시'}
-            <br />
-            Binance 봉 · {i.paper ? '모의 가격' : isTrade(i) ? 'Gate 평균 체결가' : '계획 가격'}
-          </small>
-        </div>
-      )}
-      {s.phase === 'holding' && end > start && (
-        <input
-          aria-label="보유 시점"
-          type="range"
-          min={start}
-          max={end}
-          step={Math.min(60000, end - start)}
-          value={s.replay}
-          onChange={(e) => go(i, 'holding', Number(e.target.value))}
-        />
-      )}
-      {plan && r && !('error' in r) && (
-        <>
-          <div className="j-row">
-            <h3>저장한 계획 · {plan.leverage}×</h3>
+        {h && !canReview(i, 'entry') && <small>최초 체결 시각이 없어 종료 차트만 제공해요.</small>}
+        {s.phase && (
+          <div>
+            {s.execution && (
+              <label className="j-check j-replay-mode">
+                <input
+                  type="checkbox"
+                  checked={s.includeBar}
+                  onChange={(e) => s.setIncludeExecutionBar(e.target.checked)}
+                />
+                해당 봉 포함
+              </label>
+            )}
+            <small className="j-foot">
+              {localStamp(s.replay!)} KST ·{' '}
+              {s.includeBar ? '체결 이후 같은 봉의 움직임까지 표시' : '이 시각까지 마감된 봉만 표시'}
+              <br />
+              Binance 봉 · {i.paper ? '모의 가격' : isTrade(i) ? 'Gate 평균 체결가' : '계획 가격'}
+            </small>
+          </div>
+        )}
+        {s.phase === 'holding' && end > start && (
+          <input
+            aria-label="보유 시점"
+            type="range"
+            min={start}
+            max={end}
+            step={Math.min(60000, end - start)}
+            value={s.replay}
+            onChange={(e) => go(i, 'holding', Number(e.target.value))}
+          />
+        )}
+      </JournalGroup>
+      {plan && r && !('error' in r) ? (
+        <JournalGroup
+          title={`저장한 계획 · ${plan.leverage}×`}
+          action={
             <button className="j-link" onClick={() => calculator(plan)}>
               계산기로 열기
             </button>
-          </div>
+          }
+        >
           <div className="j-info">
             <p>
               진입가 · 수량
@@ -676,88 +721,86 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
               </p>
             )}
           </div>
-          {source !== i && source.thesis && <div className="j-hint">계획 근거 · {source.thesis}</div>}
-        </>
+          {linkedPlan}
+        </JournalGroup>
+      ) : (
+        linkedPlan && <JournalGroup title="계획 연결">{linkedPlan}</JournalGroup>
       )}
-      {source !== i && source.invalidation && (
-        <div className="j-hint">계획 무효화 · {source.invalidation}</div>
+      {isTrade(i) && !i.paper && !i.planId && !!options.length && (
+        <JournalGroup title="계획 연결">
+          <div className="j-linker">
+            <select aria-label="저장한 계획 선택" value={link} onChange={(e) => choose(e.target.value)}>
+              <option value="">저장한 계획 선택</option>
+              {options.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {localStamp(p.created)} · {caption(p, s.items)} · {fmt(p.plan?.entry)}
+                </option>
+              ))}
+            </select>
+            <button disabled={!options.some((p) => p.id === link)} onClick={() => save({ planId: link })}>
+              연결
+            </button>
+          </div>
+        </JournalGroup>
       )}
-      {isTrade(i) &&
-        !i.paper &&
-        (i.planId ? (
-          <button className="j-link" onClick={() => save({ planId: undefined })}>
-            계획 연결 해제
-          </button>
-        ) : (
-          !!options.length && (
-            <div className="j-linker">
-              <select aria-label="저장한 계획 선택" value={link} onChange={(e) => choose(e.target.value)}>
-                <option value="">저장한 계획 선택</option>
-                {options.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {localStamp(p.created)} · {caption(p, s.items)} · {fmt(p.plan?.entry)}
-                  </option>
-                ))}
-              </select>
-              <button disabled={!options.some((p) => p.id === link)} onClick={() => save({ planId: link })}>
-                연결
-              </button>
-            </div>
-          )
-        ))}
       {s.page === 'plan' ? (
         <>
-          {fields('thesis', '진입 근거', '어떤 구간에서 무엇을 확인했나?')}
-          {fields('invalidation', '무효화 조건', '어디를 넘으면 가설이 깨지는가?')}
-          <h3>진입 유형</h3>
-          <div className="j-chips">
-            {[...new Set([...setupOptions, ...tags])].map((t) => (
-              <button key={t} aria-pressed={tags.includes(t)} onClick={() => change(t)}>
-                {t}
-              </button>
-            ))}
-          </div>
-          <form
-            className="j-linker"
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (custom.trim() && !tags.includes(custom.trim())) change(custom.trim())
-              tag('')
-            }}
-          >
-            <input
-              aria-label="새 유형"
-              placeholder="직접 입력"
-              maxLength={40}
-              value={custom}
-              onChange={(e) => tag(e.target.value)}
-            />
-            <button>추가</button>
-          </form>
-          {fields('memo', '보유 중 메모', '추가 판단, 목표 변경과 이유')}
+          <JournalGroup>
+            {fields('thesis', '진입 근거', '어떤 구간에서 무엇을 확인했나?')}
+            {fields('invalidation', '무효화 조건', '어디를 넘으면 가설이 깨지는가?')}
+            {fields('memo', '보유 중 메모', '추가 판단, 목표 변경과 이유')}
+          </JournalGroup>
+          <JournalGroup title="진입 유형">
+            <div className="j-chips">
+              {[...new Set([...setupOptions, ...tags])].map((t) => (
+                <button key={t} aria-pressed={tags.includes(t)} onClick={() => change(t)}>
+                  {t}
+                </button>
+              ))}
+            </div>
+            <form
+              className="j-linker"
+              onSubmit={(e) => {
+                e.preventDefault()
+                if (custom.trim() && !tags.includes(custom.trim())) change(custom.trim())
+                tag('')
+              }}
+            >
+              <input
+                aria-label="새 유형"
+                placeholder="직접 입력"
+                maxLength={40}
+                value={custom}
+                onChange={(e) => tag(e.target.value)}
+              />
+              <button>추가</button>
+            </form>
+          </JournalGroup>
         </>
       ) : (
         <>
-          <h3>진입 근거</h3>
-          <div className="j-hint">
-            {i.thesis || source.thesis || '진입 근거 탭에서 당시 판단을 적어 주세요.'}
-            {i.invalidation && <p>무효화 · {i.invalidation}</p>}
-            {i.memo && <p>보유 중 · {i.memo}</p>}
-          </div>
-          <h3>계획을 지켰나?</h3>
-          <div className="j-chips">
-            {(['지켰다', '일부 변경', '이탈'] as const).map((v) => (
-              <button
-                key={v}
-                aria-pressed={i.adherence === v}
-                onClick={() => save({ adherence: i.adherence === v ? undefined : v })}
-              >
-                {v}
-              </button>
-            ))}
-          </div>
-          {fields('review', '가설 점검', '실제로 확인된 근거와 놓친 신호')}
-          {fields('lesson', '다음 복기 질문', '같은 자리가 다시 오면 어떤 조건을 확인할까?')}
+          <JournalGroup title="진입 근거">
+            <div className="j-hint">
+              {i.thesis || source.thesis || '진입 근거 탭에서 당시 판단을 적어 주세요.'}
+              {i.invalidation && <p>무효화 · {i.invalidation}</p>}
+              {i.memo && <p>보유 중 · {i.memo}</p>}
+            </div>
+          </JournalGroup>
+          <JournalGroup title="계획을 지켰나?">
+            <div className="j-chips">
+              {(['지켰다', '일부 변경', '이탈'] as const).map((v) => (
+                <button
+                  key={v}
+                  aria-pressed={i.adherence === v}
+                  onClick={() => save({ adherence: i.adherence === v ? undefined : v })}
+                >
+                  {v}
+                </button>
+              ))}
+            </div>
+            {fields('review', '가설 점검', '실제로 확인된 근거와 놓친 신호')}
+            {fields('lesson', '다음 복기 질문', '같은 자리가 다시 오면 어떤 조건을 확인할까?')}
+          </JournalGroup>
         </>
       )}
       {!isTrade(i) && !i.paper && (
@@ -773,7 +816,7 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
         </div>
       )}
       {i.paper && !h && plan && (
-        <>
+        <JournalGroup>
           <label>
             모의 종료가
             <input inputMode="decimal" value={exit} onChange={(e) => exitPrice(e.target.value)} />
@@ -802,7 +845,7 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
           >
             모의 종료 {result && amount(result.pnl) + ' USDT'}
           </button>
-        </>
+        </JournalGroup>
       )}
       {h && sequence.length > 1 && index >= 0 && (
         <div className="j-row">

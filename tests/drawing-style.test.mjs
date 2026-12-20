@@ -26,6 +26,29 @@ test('channel and trend extensions stay on their slopes and keep the saved point
   assert.ok(!on(toggleExtension(make('line', [a,point(2,120)])), 280, 90))
 })
 
+test('Gate long and short price lines match the last price stroke except for the hue', () => {
+  const strokes = []
+  const ctx = new Proxy({
+    measureText: t => ({width: t.length*6}),
+    setLineDash(dash) { this.dash = dash },
+    stroke() { strokes.push({color: this.strokeStyle, width: this.lineWidth, dash: this.dash}) },
+  }, {get:(o,k)=>o[k]??(()=>{})})
+  globalThis.window = {devicePixelRatio: 1}
+  try {
+    for (const side of ['LONG', 'SHORT']) {
+      strokes.length = 0
+      render({getContext: () => ctx}, {
+        co, step: HOUR, anchors: [], drawings: [],
+        bars: [{t: a.t, o: 100, c: 102, l: 98, h: 104, v: 1}],
+        exchange: {position: {side, entryPrice: 122}, orders: [], fills: []},
+      })
+      const last = strokes.find(s => s.color === up + 'a0')
+      assert.ok(last)
+      assert.deepEqual(strokes.find(s => s.color.startsWith('#76d7ff')), {...last, color: '#76d7ffa0'})
+    }
+  } finally { delete globalThis.window }
+})
+
 test('channel fill and dashed midpoint follow both visible rails behind the candles', () => {
   const channel = { ...make('channel', [a,b,c]), tone: 'watch' }
   const paint = (d, selected = false) => {
