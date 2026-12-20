@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { money } from './Calculator.tsx'
 import { PositionRisk } from './PositionRisk.tsx'
+import { exitReview } from './positionReview.ts'
 import {
   currentRecord,
   isPaperTrade,
@@ -20,6 +21,7 @@ import {
   metrics,
   phaseTime,
   planOf,
+  reviewDrawings,
   setupOptions,
   sideName,
   stages,
@@ -70,6 +72,7 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
   const setLayer = (key: JournalLayer, visible: boolean) => hidden.change([key], !visible)
   const [includeExecutionBar, setIncludeExecutionBar] = useState(true)
   const [holdAt, setHold] = useState(0)
+  const [overlay, setOverlay] = useState<boolean>()
   const items = [...j.items].sort((a, b) => (b.closed?.at ?? b.created) - (a.closed?.at ?? a.created))
   const current = gate && currentRecord(items, gate)
   const item = items.find((i) => i.id === id)
@@ -82,11 +85,16 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
     }
   }, [id, item, j.ready])
   const source = item && planOf(item, items)
+  const canOverlay = !!item && !item.paper && isTrade(item)
+  const includeCurrent = canOverlay && (overlay ?? (phase === 'exit' || phase === 'holding'))
+  const drawings = phase ? reviewDrawings(source?.snapshot ?? item?.snapshot ?? [], j.doc.drawings, includeCurrent)
+    : j.doc.drawings
   const execution = !!item && (isTrade(item) || !!item.paper) && (phase === 'entry' || phase === 'exit')
   const includeBar = execution && includeExecutionBar
   const replay = phase && item ? phaseTime(item, phase, Date.now(), holdAt) : undefined
   function live() {
     setPhase(undefined)
+    setOverlay(undefined)
     setHold(0)
   }
   function show(p: Page, i?: JournalItem) {
@@ -100,6 +108,7 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
     const o = item.observed,
       h = item.closed
     const at = startAt(item)
+    const result = phase === 'exit' ? exitReview(item) : undefined
     const entry =
       phase === 'exit'
         ? (h?.entryPrice ?? o?.entry ?? plan?.entry)
@@ -108,15 +117,16 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
     if (layers.fills && (isTrade(item) || item.paper)) {
       if (entry && (item.openedAt || h?.openedAt || item.paper))
         points.push({ name: '진입', p: entry, t: at })
-      if (phase === 'exit' && h?.exitPrice) points.push({ name: '종료', t: h.at, p: h.exitPrice })
+      const final = item.paper ? h?.exitPrice : item.finalExit?.price
+      if (phase === 'exit' && h && final) points.push({ name: '종료', t: item.finalExit?.at ?? h.at, p: final })
     }
     return {
       levels: {
         // A plan or simulated entry is a price reference even when fills are hidden.
         entry: item.paper || !isTrade(item) || layers.fills ? (entry ?? undefined) : undefined,
-        stop: layers.prices ? (plan?.stop ?? o?.stop) : undefined,
-        target: layers.prices ? (plan?.target ?? o?.target) : undefined,
+        ...(layers.prices && (result?.levels ?? { stop: o?.stop ?? plan?.stop, target: o?.target ?? plan?.target })),
       },
+      labels: result?.labels,
       points,
     }
   }
@@ -137,6 +147,10 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
     replay,
     execution,
     includeBar,
+    drawings,
+    canOverlay,
+    includeCurrent,
+    setOverlay,
     setIncludeExecutionBar,
     layers,
     setLayer,
@@ -516,7 +530,8 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
   const result = i.paper && plan && projectedPnl(plan, Number(exit))
   const tags = tagsOf(i, s.items)
   const actual = h?.entryPrice ?? pos?.entryPrice ?? i.observed?.entry
-  const quantity = h?.quantity ?? pos?.quantity ?? i.observed?.quantity
+  const review = exitReview(i)
+  const quantity = i.finalExit?.quantity ?? h?.quantity ?? pos?.quantity ?? i.observed?.quantity
   const options = plans.filter((p) => !p.paper && !p.archived && p.side === i.side)
   const sequence = s.items.filter(
     (t) => t.closed && !!t.paper === !!i.paper && (!s.filter || tagsOf(t, s.items).includes(s.filter)),
@@ -599,14 +614,17 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
         {isTrade(i) && (
           <div className="j-info">
             <p>
-              {pos ? '평단' : '평단 → 종료가'}
+              {pos ? '평단' : i.finalExit ? '평단 → 최종 체결가' : review ? '평단 → 평균 종료가' : '평단 → 종료가'}
               <b>
-                {fmt(actual)}{!pos && ' → ' + fmt(h?.exitPrice)}
+                {fmt(actual)}{!pos && ' → ' + fmt(review?.price ?? h?.exitPrice)}
               </b>
             </p>
             <p>
-              체결 수량<b>{quantity ?? '—'} BTC</b>
+              {i.finalExit ? '최종 체결 수량' : '체결 수량'}<b>{quantity ?? '—'} BTC</b>
             </p>
+            {review?.split && h && (
+              <p>분할 포함 평균 · 합계<b>{fmt(h.exitPrice)} · {h.quantity} BTC</b></p>
+            )}
             {pos && (
               <p>
                 미실현 손익<b className={tone(pos.unrealizedPnl)}>{amount(pos.unrealizedPnl)}</b>
@@ -622,7 +640,7 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
             )}
             {pos && gate && !s.phase ? (
               <PositionRisk gate={gate} placement="journal" />
-            ) : i.observed && (
+            ) : i.observed && (!review || s.phase === 'entry' || s.phase === 'holding') && (
               <p>
                 처음 확인한 SL / TP
                 <b>
@@ -647,21 +665,29 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
         {h && !canReview(i, 'entry') && <small>최초 체결 시각이 없어 종료 차트만 제공해요.</small>}
         {s.phase && (
           <div>
-            {s.execution && (
-              <label className="j-check j-replay-mode">
-                <input
-                  type="checkbox"
-                  checked={s.includeBar}
-                  onChange={(e) => s.setIncludeExecutionBar(e.target.checked)}
-                />
-                해당 봉 포함
-              </label>
-            )}
+            <div className="j-replay-mode">
+              {s.execution && (
+                <label className="j-check">
+                  <input type="checkbox" checked={s.includeBar}
+                    onChange={(e) => s.setIncludeExecutionBar(e.target.checked)} />
+                  해당 봉 포함
+                </label>
+              )}
+              {s.canOverlay && s.layers.drawings && (
+                <label className="j-check">
+                  <input type="checkbox" checked={s.includeCurrent}
+                    onChange={(e) => s.setOverlay(e.target.checked)} />
+                  현재 작도 함께 보기
+                </label>
+              )}
+            </div>
             <small className="j-foot">
               {localStamp(s.replay!)} KST ·{' '}
               {s.includeBar ? '체결 이후 같은 봉의 움직임까지 표시' : '이 시각까지 마감된 봉만 표시'}
               <br />
-              Binance 봉 · {i.paper ? '모의 가격' : isTrade(i) ? 'Gate 평균 체결가' : '계획 가격'}
+              Binance 봉 · {i.paper ? '모의 가격' : s.phase === 'exit' && review
+                ? i.finalExit ? 'Gate 최종 종료 주문의 평균 체결가' : '최종 체결 미확인 · Gate 평균 종료가'
+                : isTrade(i) ? 'Gate 평균 체결가' : '계획 가격'}
             </small>
           </div>
         )}

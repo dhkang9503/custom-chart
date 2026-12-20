@@ -751,8 +751,7 @@ export default function App() {
                 : pivots[side]
         }
         cursor={cursorAt(side)}
-        drawings={(journal && !page.layers.drawings ? [] : replay ?
-            (page.source?.snapshot ?? page.item?.snapshot ?? []) : drawings)
+        drawings={(journal && !page.layers.drawings ? [] : replay ? page.drawings : drawings)
           .filter((d) => d.side === side && !hidden.has(d.id))
           .map((d) => (handlePreview?.id === d.id ? handlePreview : d))}
         draft={draft?.side === side ? draft : undefined}

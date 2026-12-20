@@ -1,6 +1,7 @@
 import { clamp, HOUR, periods, type Drawing, type Period, type View } from './model.ts'
 import { type ExchangeSnapshot, type History } from './exchange.ts'
 import { orderPrice } from './gateLayers.ts'
+import { finalOrder, type FinalExit } from './positionReview.ts'
 import { sizePlan, type RiskPlan } from './risk.ts'
 
 export type Stage = 'entry' | 'holding' | 'exit'
@@ -27,6 +28,7 @@ export type JournalItem = {
   observed?: { at: number; entry: number; quantity: number; stop?: number; target?: number }
   openedAt?: number
   closed?: History
+  finalExit?: FinalExit
 }
 
 export type Book = { drawings: Drawing[]; items: JournalItem[] }
@@ -53,6 +55,15 @@ export const setupOptions = [
   '휩쏘',
 ]
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+// Keep entry evidence immutable. The current journal can supply newer or edited
+// channels while retaining saved drawings which have since been removed.
+export function reviewDrawings(saved: Drawing[], current: Drawing[], includeCurrent: boolean) {
+  if (!includeCurrent || !current.length) return saved
+  const byId = new Map(saved.map(d => [d.id, d]))
+  for (const d of current) byId.set(d.id, d)
+  return [...byId.values()]
+}
 
 export function journalView(step: number, at = Date.now(), width = 1000): View {
   const span = step * (width < 640 ? 72 : 144)
@@ -109,10 +120,12 @@ export function importGate(book: Book, snapshot: ExchangeSnapshot, period: Perio
     .sort((a, b) => a.at - b.at)
   for (const [index, h] of history.entries()) {
     const i = items.findIndex((v) => !v.paper && v.closed?.id === h.id)
+    const finalExit = items[i]?.finalExit ?? finalOrder(h, snapshot.fills ?? [])
+    const execution = finalExit ? { finalExit } : {}
     if (i >= 0) {
       const openedAt = h.openedAt || items[i].openedAt
-      if (items[i].openedAt !== openedAt || !same(items[i].closed, h)) {
-        items[i] = { ...items[i], openedAt, closed: h }
+      if (items[i].finalExit !== finalExit || items[i].openedAt !== openedAt || !same(items[i].closed, h)) {
+        items[i] = { ...items[i], openedAt, closed: h, ...execution }
         changed = true
       }
       continue
@@ -129,7 +142,7 @@ export function importGate(book: Book, snapshot: ExchangeSnapshot, period: Perio
           ? v.observed.at >= h.openedAt - 999
           : Math.abs((h.entryPrice ?? 0) - v.observed.entry) < 0.11),
     )
-    if (live >= 0) items[live] = { ...items[live], openedAt: h.openedAt || items[live].openedAt, closed: h }
+    if (live >= 0) items[live] = { ...items[live], openedAt: h.openedAt || items[live].openedAt, closed: h, ...execution }
     else
       items.push({
         id: 'gate-' + h.side + '-' + h.at + '-' + (h.openedAt || 0),
@@ -138,6 +151,7 @@ export function importGate(book: Book, snapshot: ExchangeSnapshot, period: Perio
         period: '15m',
         openedAt: h.openedAt || undefined,
         closed: h,
+        ...execution,
       })
     changed = true
   }
@@ -262,6 +276,10 @@ export function isItem(v: JournalItem) {
   if (v.openedAt != null && !timestamp(v.openedAt)) return false
   const h = v.closed,
     o = v.observed
+  const last = v.finalExit
+  if (last !== undefined && (!h || v.paper || !last || !timestamp(last.at) || Math.abs(last.at - h.at) >= 1000 ||
+    !Number.isFinite(last.price) || last.price <= 0 || !Number.isFinite(last.quantity) ||
+    last.quantity <= 0 || (h.quantity != null && last.quantity > h.quantity))) return false
   if (
     h !== undefined &&
     (!h ||

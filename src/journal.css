@@ -561,6 +561,9 @@
   background: #27364a;
 }
 .j-replay-mode {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
   margin-bottom: 5px;
   min-height: 26px;
 }
