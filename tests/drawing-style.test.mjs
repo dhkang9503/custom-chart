@@ -26,7 +26,7 @@ test('channel and trend extensions stay on their slopes and keep the saved point
   assert.ok(!on(toggleExtension(make('line', [a,point(2,120)])), 280, 90))
 })
 
-test('Gate entry and full TP/SL match the last price stroke on both sides', () => {
+test('Gate uses half-opacity solid entry and dashed full TP/SL lines on both sides', () => {
   const strokes = []
   const ctx = new Proxy({
     measureText: t => ({width: t.length*6}),
@@ -51,14 +51,14 @@ test('Gate entry and full TP/SL match the last price stroke on both sides', () =
           ],
         },
       })
-      const last = strokes.find(s => s.color === up + 'a0')
-      assert.ok(last)
-      for (const tint of ['#76d7ff', '#50e2ac', '#ff7188']) {
-        const color = tint + 'a0'
-        assert.deepEqual(strokes.find(s => s.color === color), {...last, color})
+      function checkStroke(color, width, dash) {
+        assert.deepEqual(strokes.filter(s => s.color === color), [{color, width, dash}])
       }
-      assert.deepEqual(strokes.find(s => s.color === '#50e2ace0'),
-        {color: '#50e2ace0', width: 1.4, dash: [7, 4]})
+      checkStroke(up + 'a0', 1, [3, 4])
+      checkStroke('#76d7ff80', 1, [])
+      checkStroke('#50e2ac80', 1, [3, 4])
+      checkStroke('#ff718880', 1, [3, 4])
+      checkStroke('#50e2ace0', 1.4, [7, 4])
     }
   } finally { delete globalThis.window }
 })

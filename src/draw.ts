@@ -46,8 +46,9 @@ function line(ctx: Ctx, a: XY, b: XY, color: string, width = 1, dash: number[] =
   ctx.stroke()
   ctx.setLineDash([])
 }
-function priceLine(ctx: Ctx, w: number, y: number, tint: string) {
-  line(ctx, { x: 0, y }, { x: w, y }, tint + 'a0', 1, [3, 4])
+function priceLine(ctx: Ctx, w: number, y: number, tint: string, kind: 'last' | 'entry' | 'exit') {
+  const alpha = kind === 'last' ? 'a0' : '80'
+  line(ctx, { x: 0, y }, { x: w, y }, tint + alpha, 1, kind === 'entry' ? [] : [3, 4])
 }
 function text(
   ctx: Ctx,
@@ -387,7 +388,7 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
       }
       for (const at of top === end ? [top] : [top, end]) {
         if (at < 0 || at > h) continue
-        if (guard && first.closeAll) priceLine(ctx, w, at, tint)
+        if (guard && first.closeAll) priceLine(ctx, w, at, tint, 'exit')
         else if (guard) line(ctx, { x: 0, y: at }, { x: w, y: at }, tint + 'e0', 1.4, [7, 4])
         else line(ctx, { x: 0, y: at }, { x: w, y: at }, tint + 'a5', 1, [3, 5])
       }
@@ -408,7 +409,7 @@ function paintPlans(ctx: Ctx, co: Coords, plans: Plan[], preview?: Point[], exch
           tint,
         })
       } else {
-        priceLine(ctx, w, y, tint)
+        priceLine(ctx, w, y, tint, 'entry')
         tags.push({ label: side + ' ' + price(pos.entryPrice, Number.isInteger(pos.entryPrice) ? 0 : 1), y, tint })
       }
     }
@@ -641,7 +642,7 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag
     ctx.clip('evenodd')
   }
   if (last && lastY >= 0 && lastY <= h)
-    priceLine(ctx, w, lastY, last.c >= last.o ? up : down)
+    priceLine(ctx, w, lastY, last.c >= last.o ? up : down, 'last')
   for (const d of drawings) if (d.tool !== 'box') paintDrawing(ctx, d, co, d.id === selected, step)
   const occupied = paintPlans(ctx, co, options.plans ?? [], options.preview, options.exchange, options.orderTags)
   for (const d of boxes) if (d.id === selected) {
