@@ -56,11 +56,14 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
   const [filter, filterBy] = useState('')
   const [paper, simulate] = useState(false)
   const [layers, layer] = useState({ drawings: true, fills: true, prices: true })
+  const [includeExecutionBar, setIncludeExecutionBar] = useState(true)
   const [holdAt, setHold] = useState(0)
   const items = [...j.items].sort((a, b) => (b.closed?.at ?? b.created) - (a.closed?.at ?? a.created))
   const current = gate && currentRecord(items, gate)
   const item = items.find((i) => i.id === id)
   const source = item && planOf(item, items)
+  const execution = !!item && (isTrade(item) || !!item.paper) && (phase === 'entry' || phase === 'exit')
+  const includeBar = execution && includeExecutionBar
   const replay =
     phase && item ? (phase === 'holding' && holdAt ? holdAt : phaseTime(item, phase)) : undefined
   function live() {
@@ -83,8 +86,9 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
         ? (h?.entryPrice ?? o?.entry ?? plan?.entry)
         : (o?.entry ?? plan?.entry ?? h?.entryPrice)
     const points: NonNullable<Guides['points']> = []
-    if (layers.fills && isTrade(item)) {
-      if (entry && (item.openedAt || item.paper)) points.push({ name: '진입', p: entry, t: at })
+    if (layers.fills && (isTrade(item) || item.paper)) {
+      if (entry && (item.openedAt || h?.openedAt || item.paper))
+        points.push({ name: '진입', p: entry, t: at })
       if (phase === 'exit' && h?.exitPrice) points.push({ name: '종료', t: h.at, p: h.exitPrice })
     }
     return {
@@ -111,6 +115,9 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
     setPhase,
     live,
     replay,
+    execution,
+    includeBar,
+    setIncludeExecutionBar,
     layers,
     layer,
     markers,
@@ -528,9 +535,24 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
       </div>
       {h && !canReview(i, 'entry') && <small>최초 체결 시각이 없어 종료 차트만 제공해요.</small>}
       {s.phase && (
-        <small className="j-foot">
-          {localStamp(s.replay!)} KST까지 마감한 Binance 봉 · 가격은 Gate 기준
-        </small>
+        <div>
+          {s.execution && (
+            <label className="j-check j-replay-mode">
+              <input
+                type="checkbox"
+                checked={s.includeBar}
+                onChange={(e) => s.setIncludeExecutionBar(e.target.checked)}
+              />
+              해당 봉 포함
+            </label>
+          )}
+          <small className="j-foot">
+            {localStamp(s.replay!)} KST ·{' '}
+            {s.includeBar ? '체결 이후 같은 봉의 움직임까지 표시' : '이 시각까지 마감된 봉만 표시'}
+            <br />
+            Binance 봉 · {i.paper ? '모의 가격' : isTrade(i) ? 'Gate 평균 체결가' : '계획 가격'}
+          </small>
+        </div>
       )}
       {s.phase === 'holding' && end > start && (
         <input

@@ -433,7 +433,7 @@ export default function Chart(props: Props) {
             if (!gesture.current && e.pointerType === 'mouse') props.onCursor()
           }}
         />
-        {props.guides && <TradeOverlay guides={props.guides} co={co}/>}
+        {props.guides && <TradeOverlay guides={props.guides} co={co} bars={bars} step={step} />}
         {!!orders.length && props.exchange && (
           <dialog className="box-editor order-detail" aria-label="Gate 주문 상세" ref={dialog}
             onCancel={() => setDetails([])} onKeyDown={e => e.stopPropagation()}
