@@ -1,5 +1,5 @@
 [Unit]
-Description=Custom chart Gate read-only synchronizer
+Description=Custom chart Gate sync and confirmed position orders
 After=network-online.target
 
 [Service]
