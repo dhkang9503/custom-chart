@@ -64,8 +64,8 @@ export class DrawingRoom {
     const path = new URL(request.url).pathname
     if (path === '/notify') return notify(this.storage, await request.json())
     if (path === '/exchange') {
-      const { key, resource } = await request.json()
-      return readExchange(this.storage, this.env, await digest(key), resource)
+      const { key, resource, ticket } = await request.json()
+      return readExchange(this.storage, this.env, await digest(key), resource, ticket)
     }
     const args = await request.json()
     const {

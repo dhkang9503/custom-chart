@@ -1,3 +1,4 @@
+import { GateTicket, type TicketSelection } from './GateTicket.tsx'
 import { DrawingManager } from './DrawingManager.tsx'
 import { useLocalList } from './preferences.ts'
 import { VolumeControls, useVolumeLayers } from './VolumeLayers.tsx'
@@ -147,6 +148,7 @@ export default function App() {
     try {return localStorage.getItem('chart.desk')==='journal'} catch {return false}
   })
   const [missedEdit, setMissedEdit] = useState<{seed:JournalItem; original?:JournalItem; drawing?:Drawing}>()
+  const [orderTicket, setOrderTicket] = useState<TicketSelection>()
   const [positionEditor, setPositionEditor] = useState<{item:Drawing; saving:boolean}>()
   const [dragged,setDragged] = useState<Drawing>()
   const exchangeEnabled = shared && cycle.status !== '연결 권한 없음'
@@ -155,6 +157,7 @@ export default function App() {
   const dataInRange = useMemo(() => rawExchange.data &&
     gateHistory(rawExchange.data, book.range.boundary, book.ready),
     [rawExchange.data, book.range.boundary, book.ready])
+  const tickets = rawExchange.data?.chartTickets ?? []
   const exchange = {
     ...rawExchange, data: dataInRange,
     overlay: rawExchange.overlay && dataInRange ? { ...rawExchange.overlay, ...dataInRange } : undefined,
@@ -198,6 +201,7 @@ export default function App() {
   const [drawingEditor, openEditor] = useState<'all' | Drawing>()
   const [band, showBand] = useState<Band>()
   const [selected, setSelected] = useState<string>()
+  const activeOrder = tickets.find(t => t.drawingId === selected)
   const [draft, setDraft] = useState<Drawing>()
   const [tool, setTool] = useState<Tool>('pointer')
   const [incoming,setIncoming]=useState(invitation)
@@ -320,7 +324,7 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (manager || missedEdit || positionEditor || drawingEditor || research || (!dock.wide && gateOpen) || (!dock.wide && scenarios && !picker)) return
+      if (manager || missedEdit || orderTicket || positionEditor || drawingEditor || research || (!dock.wide && gateOpen) || (!dock.wide && scenarios && !picker)) return
       if (!picker && e.target instanceof HTMLElement &&
           e.target.closest('.sc-panel, input, select, textarea, [contenteditable]')) return
       if (picker) {
@@ -1114,6 +1118,8 @@ export default function App() {
           <RefreshCw />
         </button>
       )}
+      {tickets.some(t => t.protected === false || t.status === 'unknown') &&
+        <button className="gt-alert" onClick={openGate}>Gate 주문 또는 TP·SL 보호 미확인 · 계좌 확인</button>}
       {draft?.tool === 'position' && draft.points.length === 2 && <PositionSummary drawing={draft} />}
       {active?.tool==='position' && !doc.locked && !replay &&
         <PositionSummary drawing={handlePreview ?? (dragged?.id === active.id ? dragged : active)} />}
@@ -1208,6 +1214,10 @@ export default function App() {
               <button aria-label="포지션 설정" title="가격 · 레버리지 · 리스크 설정" className="pos-config" onClick={()=>setPositionEditor({item:active,saving:false})}>
                 <Settings2/><span>{active.risk!.leverage}× · {active.risk!.percent ? active.risk!.percent+'%' : +active.risk!.budget.toFixed(4)+' USDT'}</span>
               </button>
+              {active.side === 1 && !replay && <button className="gt-open" disabled={!!dragged || !!handlePreview}
+                onClick={() => setOrderTicket({ drawing:active, existing:activeOrder, journal, period })}>
+                {activeOrder ? 'Gate 관리' : 'Gate 주문'}
+              </button>}
               <button aria-label="포지션 계획 저장" onClick={()=>setPositionEditor({item:active,saving:true})}><BookmarkPlus/>계획 저장</button>
               <button aria-label="포지션 미체결·폐기 복기" className="pos-missed" onClick={()=>reviewPosition(active)}><BookOpen/><span>미체결 </span>복기</button>
               <button aria-label="포지션 추가" onClick={()=>selectTool('position')}><ChartNoAxesCombined/>추가</button>
@@ -1339,13 +1349,18 @@ export default function App() {
           !same(book.items.find(i=>i.id===missedEdit.seed.id),missedEdit.original) ||
           book.items.some(i=>i.planId===missedEdit.seed.id) ||
           (!!missedEdit.drawing && !same(drawings.find(d=>d.id===missedEdit.drawing!.id),missedEdit.drawing))} />}
+      {orderTicket && <GateTicket selection={orderTicket} data={rawExchange.data}
+        current={drawings.find(d => d.id === orderTicket.drawing?.id && d.side === 1)}
+        conflict={!!conflict || !!replay || orderTicket.journal !== journal || doc.locked}
+        binance={incomplete ? undefined : recent?.c} reload={rawExchange.reload}
+        close={() => setOrderTicket(undefined)} />}
       {positionEditor && <PositionEditor drawing={positionEditor.item} saving={positionEditor.saving}
         account={exchange.data?.account} quote={recent?.c} ready={book.ready && !book.conflict}
         apply={applyPosition} close={()=>setPositionEditor(undefined)} />}
       {showBook && <JournalPanel journal={book} state={page} gate={exchange.data} go={go} drawPosition={startPosition}
         editMissed={item=>setMissedEdit({seed:item,original:item})}
         wide={dock.wide} ratio={dock.ratio} close={dock.wide?dock.toggle:()=>showJournal(false)}/>}
-      {gateOpen && <GatePanel ranged={!!book.range.start} view={exchange} docked={dock.wide} ratio={dock.ratio}
+      {gateOpen && <GatePanel manage={existing=>setOrderTicket({existing,period,journal})} ranged={!!book.range.start} view={exchange} docked={dock.wide} ratio={dock.ratio}
         close={() => { showGate(false); if (dock.wide) dock.toggle() }} />}
       {!journal && (scenarios || dock.wide) && (
         <ScenarioPanel

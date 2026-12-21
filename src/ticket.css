@@ -1,0 +1,272 @@
+.gt {
+  box-sizing: border-box;
+  margin: auto;
+  padding: 0;
+  width: min(430px, calc(100vw - 22px));
+  max-width: 100vw;
+  max-height: min(92dvh, 780px);
+  color: #e7eff8;
+  border: 1px solid #324257;
+  border-radius: 16px;
+  background: #111b28;
+  box-shadow: 0 24px 80px #0009;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
+}
+.gt[open] {
+  display: flex;
+  flex-direction: column;
+}
+.gt::backdrop {
+  background: #020811aa;
+}
+.gt-head,
+.gt-buttons,
+.gt-market,
+.gt-details > div,
+.gt-levels > div,
+.gt-note strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+}
+.gt button {
+  height: 36px;
+  padding: 0 12px;
+  background: #1f3043;
+  color: #dae7f6;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.gt button:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+}
+.gt button:not(:disabled):hover {
+  filter: brightness(1.13);
+}
+.gt svg {
+  width: 17px;
+  height: 17px;
+}
+.gt-head {
+  padding: 14px 17px 12px;
+  border-bottom: 1px solid #263649;
+}
+.gt-head div {
+  margin-right: auto;
+}
+.gt-head h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.gt-head button {
+  padding: 0 9px;
+}
+.gt-scroll {
+  padding: 14px 17px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.gt-market {
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: 12px;
+  color: #c6d8eb;
+}
+.gt-market b {
+  color: #8acbff;
+}
+.gt-levels {
+  border: 1px solid #304254;
+  border-radius: 10px;
+  overflow: hidden;
+  margin: 12px 0;
+}
+.gt-levels > div {
+  padding: 8px 12px;
+  background: #172332;
+}
+.gt-levels > div + div {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  color: #ffbf66;
+  background: #211f20;
+}
+.gt-levels > div:nth-child(3) {
+  background: #281c28;
+  color: #ff879d;
+}
+.gt-levels > div:nth-child(4) {
+  background: #0f2b2b;
+  color: #5adabb;
+}
+.gt-levels > div + div :nth-child(2) {
+  text-align: center;
+}
+.gt-levels > div + div :last-child {
+  text-align: right;
+}
+.gt-details > div {
+  margin: 6px 0;
+  color: #a8bed6;
+  flex-wrap: wrap;
+  gap: 0 5px;
+}
+.gt-details b {
+  color: #f0f6ff;
+  margin-left: auto;
+}
+.gt-details > div:nth-child(-n + 2) b {
+  color: #ffca7e;
+}
+.gt small {
+  display: block;
+  color: #99adc4;
+  font-size: 11.5px;
+}
+.gt-note,
+.gt-warn,
+.gt-ok,
+.gt-confirm {
+  margin: 12px 0 0;
+  font-size: 12px;
+  background: #1b2b3e;
+  border-radius: 9px;
+  padding: 10px 12px;
+  color: #bed1e5;
+}
+.gt-note strong {
+  justify-content: flex-start;
+  margin-bottom: 4px;
+  color: #ffca7e;
+}
+.gt-warn {
+  color: #ff96a5;
+  background: #31202d;
+}
+.gt-ok {
+  color: #54dfbf;
+  background: #132e32;
+}
+.gt-confirm p {
+  margin: 0 0 7px;
+  color: #ffcb81;
+}
+.gt-confirm input {
+  width: 100%;
+  height: 38px;
+  margin-top: 4px;
+  border-radius: 6px;
+  padding: 0 10px;
+  background: #0b141f;
+  color: white;
+  font-size: 16px;
+  border: 1px solid #476381;
+}
+.gt-buttons {
+  border-top: 1px solid #293c4e;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  justify-content: flex-end;
+}
+.gt-buttons button {
+  min-height: 42px;
+}
+.gt-buttons button:first-child {
+  margin-right: auto;
+}
+.gt .gt-next,
+.gt .gt-final {
+  color: #231707;
+  background: #ffbb61;
+  font-weight: 700;
+}
+.gt .gt-cancel {
+  color: #ffa1ac;
+  background: #3a2130;
+}
+footer .context.position-actions button.gt-open,
+.ex-panel .gt-open {
+  background: #163440;
+  color: #73e1d8;
+  white-space: nowrap;
+  font-weight: 700;
+}
+.gt-alert {
+  color: #ffbd8b;
+  background: #37272b;
+  font-size: 12px;
+  padding: 6px 8px;
+  text-align: center;
+}
+@container charts (max-width: 940px) {
+  footer .position-actions strong,
+  footer .position-actions .pos-missed span {
+    display: none;
+  }
+  footer .context.position-actions button {
+    padding-inline: 5px;
+  }
+}
+@container charts (max-width: 690px) {
+  footer .context.position-actions button.gt-open {
+    min-width: 57px;
+  }
+  footer .context.position-actions button[aria-label='포지션 계획 저장'] svg,
+  footer .context.position-actions button[aria-label='포지션 추가'] svg,
+  footer .context.position-actions .pos-missed svg,
+  footer .position-actions ~ .undo {
+    display: none;
+  }
+}
+@container charts (max-width: 395px) {
+  footer .context.position-actions .pos-config span {
+    display: none;
+  }
+  footer .context.position-actions .pos-config {
+    min-width: 30px;
+    flex: 0.7;
+  }
+  footer .context.position-actions button {
+    padding-inline: 2px;
+  }
+}
+@media (max-width: 500px) {
+  .gt {
+    width: 100%;
+    max-height: 93dvh;
+    margin: auto auto 0;
+    border-radius: 16px 16px 0 0;
+    font-size: 12px;
+  }
+  .gt-scroll {
+    padding: 12px 14px;
+  }
+  .gt-buttons {
+    padding-inline: 12px;
+  }
+  .gt-buttons button {
+    padding-inline: 9px;
+  }
+}
+@container charts (max-width: 395px) {
+  footer:has(.gt-open) .context.position-actions {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    grid-template-columns: 0.85fr 1.6fr 1.5fr 1.15fr 1fr 0.9fr 0.9fr;
+    gap: 1px;
+  }
+  footer:has(.gt-open) .context.position-actions button[aria-label],
+  footer:has(.gt-open) .context.position-actions button.gt-open {
+    width: 100%;
+    min-width: 0;
+    padding-inline: 0;
+    font-size: 10.5px;
+  }
+  footer:has(.gt-open) .layer-button {
+    flex: 0 0 35px;
+  }
+}

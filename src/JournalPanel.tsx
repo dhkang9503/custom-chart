@@ -1,3 +1,4 @@
+import { sizeTicket } from './ticket.ts'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
@@ -405,7 +406,7 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
           <Detail key={item.id} {...{ item, j, s, gate, go, plans, drawPosition, editMissed }} />
         ) : page === 'plan' ? (
           <>
-            <JournalGroup title="현재 포지션" action={<small>Gate · 조회 전용</small>}>
+            <JournalGroup title="현재 포지션" action={<small>Gate · {gate?.orderEnabled ? '주문 확인' : '조회 전용'}</small>}>
               {live.map(row)}
               {!live.length && (
                 <p className="j-hint">
@@ -607,7 +608,7 @@ function PaperDelete({ item, j, cancel }: { item: JournalItem; j: Journal; cance
 function Detail({ j, s, gate, item: i, go, plans, drawPosition, editMissed }: DetailProps) {
   const source = planOf(i, s.items)
   const plan = source.plan
-  const r = plan && sizePlan(plan)
+  const r = plan && (i.gateOrderId && !i.planId ? sizeTicket(plan) : sizePlan(plan))
   const h = i.closed
   const pos = i === s.current ? gate?.position : undefined
   const [exit, exitPrice] = useState('')
@@ -716,6 +717,10 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition, editMissed }: De
             <p>
               {i.finalExit ? '최종 체결 수량' : '체결 수량'}<b>{quantity ?? '—'} BTC</b>
             </p>
+            {i.gateOrderId && i.plan && <>
+              <p>Gate 작도 주문<b>#{i.gateOrderId}</b></p>
+              <p>계획 진입 / SL / TP<b>{fmt(i.plan.entry)} / {fmt(i.plan.stop)} / {fmt(i.plan.target)}</b></p>
+            </>}
             {review?.split && h && (
               <p>분할 포함 평균 · 합계<b>{fmt(h.exitPrice)} · {h.quantity} BTC</b></p>
             )}

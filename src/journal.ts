@@ -1,3 +1,4 @@
+import { sizeTicket } from './ticket.ts'
 import { clamp, DAY, HOUR, periods, type Drawing, type Period, type View } from './model.ts'
 import { type ExchangeSnapshot, type History } from './exchange.ts'
 import { orderPrice } from './gateLayers.ts'
@@ -23,6 +24,7 @@ export type JournalItem = {
   snapshot?: Drawing[]
   // Only an explicit user action connects a saved draft to a Gate trade.
   planId?: string
+  gateOrderId?: string
   paper?: boolean
   archived?: boolean
   missed?: Missed
@@ -205,6 +207,23 @@ export function importGate(book: Book, snapshot: ExchangeSnapshot, period: Perio
       }
     }
   }
+  // Link an immutable order plan to the opening execution, never to a later
+  // position with the same side or price. Plan notes and manual links win.
+  for (const ticket of snapshot.chartTickets ?? []) {
+    if (!ticket.orderId || items.some(i => i.gateOrderId === ticket.orderId)) continue
+    const first = ticket.firstFill ?? snapshot.fills?.filter(f => f.orderId === ticket.orderId)
+      .sort((a,b) => a.at-b.at)[0]?.at
+    if (!first) continue
+    const side = ticket.plan.entry > ticket.plan.stop ? 'LONG' : 'SHORT'
+    const candidates = items.filter(i => isTrade(i) && !i.paper && i.side === side &&
+      Math.abs((i.openedAt || i.closed?.openedAt || 0) - first) <= 999 &&
+      (!i.closed || i.closed.at >= first - 999))
+    if (candidates.length !== 1) continue
+    const i = candidates[0]
+    if (i.planId || i.plan || i.gateOrderId) continue
+    items[items.indexOf(i)] = { ...i, gateOrderId: ticket.orderId, plan: ticket.plan, period: ticket.period }
+    changed = true
+  }
   return changed ? { ...book, items } : book
 }
 
@@ -238,7 +257,7 @@ export function metrics(items: JournalItem[]) {
   const rated = done.filter((i) => i.adherence)
   const risks = done.flatMap((i) => {
     const plan = planOf(i, items).plan
-    const sized = plan && sizePlan(plan)
+    const sized = plan && (i.gateOrderId && !i.planId ? sizeTicket(plan) : sizePlan(plan))
     return sized && !('error' in sized) ? [i.closed!.pnl / sized.loss] : []
   })
   return {
@@ -276,6 +295,8 @@ export function isItem(v: JournalItem) {
   )
     return false
   if (v.plan !== undefined && (!v.plan || sizePlan(v.plan).side !== v.side)) return false
+  if (v.gateOrderId !== undefined && (!isTrade(v) || v.paper || !v.plan ||
+      typeof v.gateOrderId !== 'string' || !/^\d{1,24}$/.test(v.gateOrderId))) return false
   if (v.missed !== undefined && (!v.plan || v.planId !== undefined || v.paper || v.closed !== undefined ||
       v.observed !== undefined || v.openedAt !== undefined || !validMissed(v.missed, v.snapshot))) return false
   if (v.adherence !== undefined && !['지켰다', '일부 변경', '이탈'].includes(v.adherence)) return false

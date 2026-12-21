@@ -1,3 +1,4 @@
+import type { ChartTicket } from './ticket.ts'
 export type Position = {
   side: 'LONG' | 'SHORT'
   quantity: number
@@ -56,6 +57,12 @@ export const actions = {
 export type ExchangeEvent = { id: string; at: number; type: keyof typeof actions }
 export type ExchangeSnapshot = {
   readOnly?: boolean
+  orderEnabled?: boolean
+  orderSetup?: { worker: boolean; server: boolean; paired: boolean; enabled: boolean; password: boolean }
+  chartTickets?: ChartTicket[]
+  gatePrice?: number | null
+  gateLeverage?: number | null
+  gateMode?: 'CROSS' | 'ISOLATED'
   account: {
     balance: number
     available: number

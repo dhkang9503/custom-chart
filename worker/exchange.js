@@ -1,3 +1,5 @@
+import { positionPlan } from '../src/position.ts'
+import { samePlan, sizeTicket, ticketErrors } from '../src/ticket.ts'
 import { actions } from '../src/exchange.ts'
 
 const prefix = '/api/exchange/'
@@ -90,9 +92,9 @@ export async function exchange(request, env) {
   )
     return denied()
   const hook = resource === 'events'
-  if (!hook && !resources.has(resource)) return response({ error: 'unknown' }, 404)
+  if (!hook && resource !== 'ticket' && !resources.has(resource)) return response({ error: 'unknown' }, 404)
   const size = Number(request.headers.get('Content-Length'))
-  if (!size || size > (hook ? 16384 : 512)) return response({ error: 'size' }, 413)
+  if (!size || size > (hook ? 16384 : resource === 'ticket' ? 4096 : 512)) return response({ error: 'size' }, 413)
   if (!hasVpcBinding(env)) return response({ error: 'unavailable' }, 503)
   if (!token.test(env.EXCHANGE_ROOM_ID ?? '') || !(env.PROXY_SECRET?.length >= 32))
     return response({ error: 'disabled' }, 503)
@@ -114,6 +116,7 @@ export async function exchange(request, env) {
   return internal('exchange', {
     key: auth.key,
     resource,
+    ...(resource === 'ticket' && { ticket: auth.ticket }),
   })
 }
 
@@ -147,9 +150,52 @@ function proxyFailure(error) {
   return 'vpc_error'
 }
 
-export async function readExchange(storage, env, member, resource) {
+const configured = (env) => typeof env.TRADE_SECRET === 'string' &&
+  env.TRADE_SECRET.length >= 32 && env.TRADE_SECRET !== env.PROXY_SECRET
+
+async function submit(storage, env, paired, ticket) {
+  if (!configured(env)) return response({ error: 'locked' }, 403)
+  if (!ticket || !['place', 'replace', 'cancel'].includes(ticket.action) ||
+      typeof ticket.password !== 'string' || ticket.password.length < 16 ||
+      !token.test(ticket.requestId) || !Number.isSafeInteger(ticket.at) ||
+      Math.abs(Date.now() - ticket.at) >= 30000) return response({ error: 'invalid' }, 400)
+  const { action, drawingId, requestId, password, at, orderId } = ticket
+  const command = { action, drawingId, requestId, password, at, orderId }
+  // Read the authoritative drawing at confirmation time. No client-supplied
+  // size, arbitrary endpoint, or drawing from a historical replay is trusted.
+  if (action !== 'cancel') {
+    const items = ticket.desk === 'journal' ? await storage.get('journalDrawings')
+      : ticket.desk === 'cycle' ? (await storage.get('room'))?.drawings : []
+    const d = items?.find(v => v.id === drawingId && v.side === 1 && v.tool === 'position')
+    if (!d || !ticket.plan || !samePlan(positionPlan(d), ticket.plan))
+      return response({ error: 'drawing' }, 409)
+    const plan = positionPlan(d)
+    const sized = sizeTicket(plan)
+    if ('error' in sized || sized.quantity !== ticket.quantity || sized.marginLimit !== ticket.margin)
+      return response({ error: 'sizing' }, 409)
+    Object.assign(command, { plan, quantity: sized.quantity, margin: sized.marginLimit, period: ticket.period })
+  }
+  if (!await paired()) return denied()
+  try {
+    const res = await signed(env, '/v1/ticket', JSON.stringify(command))
+    const data = await res.json()
+    if (!await paired()) return denied()
+    if (res.ok && ['accepted','partial','cancelled'].includes(data?.result)) {
+      if (data.result !== 'accepted') return response({ result: data.result })
+      if (typeof data.orderId === 'string' && /^\d{1,24}$/.test(data.orderId))
+        return response({ result: data.result, orderId: data.orderId })
+    }
+    if (!res.ok && typeof data?.error === 'string' && Object.hasOwn(ticketErrors, data.error))
+      return response({ error: data.error }, 409)
+  } catch { /* A lost reply must never cause automatic resubmission. */ }
+  return response({ error: 'unknown' }, 502)
+}
+
+export async function readExchange(storage, env, member, resource, ticket) {
   const paired = async () => (await storage.get('room'))?.members.includes(member)
-  if (!resources.has(resource) || !(await paired())) return denied()
+  if (!(await paired())) return denied()
+  if (resource === 'ticket') return submit(storage, env, paired, ticket)
+  if (!resources.has(resource)) return denied()
   const path = '/v1/' + resource + '?symbol=BTCUSDT'
   try {
     const res = await signed(env, path)
@@ -186,6 +232,16 @@ export async function readExchange(storage, env, member, resource) {
       )
         throw new ApiFailure('invalid_data')
       for (const k of ['account', 'position', 'orders', 'fills', 'history']) payload[k] = data[k]
+      const setup = data.orderSetup
+      if (setup) payload.orderSetup = {
+        worker: configured(env), server: setup.server === true, paired: setup.paired === true,
+        enabled: setup.enabled === true, password: setup.password === true,
+      }
+      payload.orderEnabled = configured(env) && setup?.paired === true &&
+        data.readOnly === false && data.orderEnabled === true
+      if (Array.isArray(data.chartTickets)) payload.chartTickets = data.chartTickets
+      for (const k of ['gateLeverage','gatePrice']) if (Number.isFinite(data[k])) payload[k] = data[k]
+      if (['CROSS','ISOLATED'].includes(data.gateMode)) payload.gateMode = data.gateMode
       payload.events = ((await storage.get('exchange-events')) ?? []).slice(0, 30)
     } else if (resource !== 'health') payload[resource] = data[resource]
     if (!(await paired())) return denied()
@@ -197,28 +253,36 @@ export async function readExchange(storage, env, member, resource) {
   }
 }
 
-async function signed(env, path) {
+async function signed(env, path, body = '') {
+  const method = body ? 'POST' : 'GET'
   const time = String(Math.floor(Date.now() / 1000))
   const nonce = crypto.randomUUID().replaceAll('-', '')
   const bytes = await crypto.subtle.sign(
     'HMAC',
-    await hmac(env.PROXY_SECRET),
-    message(time, nonce, 'GET', path),
+    await hmac(body ? env.TRADE_SECRET : env.PROXY_SECRET),
+    message(time, nonce, method, path, body),
   )
   const signature = Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join('')
+  const proof = {}
+  if (!body && path.startsWith('/v1/snapshot?') && configured(env)) {
+    const mac = await crypto.subtle.sign('HMAC', await hmac(env.TRADE_SECRET), message(time, nonce, method, path))
+    proof['X-Chart-Proof'] = Array.from(new Uint8Array(mac), x => x.toString(16).padStart(2, '0')).join('')
+  }
   if (!hasVpcBinding(env)) throw new ApiFailure('vpc_binding')
   let res
   try {
     res = await env.CHART_API.fetch(apiOrigin + path, {
-      method: 'GET',
+      method,
+      ...(body && { body }),
       redirect: 'manual',
       cache: 'no-store',
-      signal: AbortSignal.timeout(5000),
+      signal: AbortSignal.timeout(body ? 25000 : 5000),
       headers: {
         'Content-Type': 'application/json',
         'X-Chart-Time': time,
         'X-Chart-Nonce': nonce,
         'X-Chart-Signature': signature,
+        ...proof,
       },
     })
   } catch (error) {

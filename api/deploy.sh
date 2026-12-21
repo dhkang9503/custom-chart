@@ -24,12 +24,12 @@ select_release() {
 rollback() {
   trap - ERR
   set +e
-  if [[ -n "$previous" && -f "$previous/.read-only" ]]; then
+  if [[ -n "$previous" && ( -f "$previous/.read-only" || -f "$previous/.guarded" ) ]]; then
     echo "Readiness failed. Restoring the previous release." >&2
     select_release "$previous"
     systemctl --user restart chart-api.service
   elif [[ -n "$previous" ]]; then
-    echo "No read-only rollback available. Leaving the new release stopped." >&2
+    echo "No verified rollback available. Leaving the new release stopped." >&2
     systemctl --user stop chart-api.service
   else
     systemctl --user disable --now chart-api.service
@@ -40,7 +40,7 @@ rollback() {
 }
 set -E
 trap rollback ERR
-: > "$release/.read-only"
+: > "$release/.guarded"
 : > "$release/.readiness"
 select_release "$release"
 systemctl --user enable chart-api.service
@@ -53,10 +53,10 @@ body = sys.stdin.buffer.read()
 if not body:
     sys.exit(1)
 status = json.loads(body)
-sys.exit(0 if status.get("ready") is True and status.get("readOnly") is True else 1)'; then
+sys.exit(0 if status.get("ready") is True and (status.get("readOnly") is True or status.get("tradeGuarded") is True) else 1)'; then
     trap - ERR
     rm -f "$release/.readiness"
-    echo "Gate sync ready. Running API verified GET-only."
+    echo "Gate sync ready. Running API route restrictions verified."
     exit 0
   fi
   sleep 2

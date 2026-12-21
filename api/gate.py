@@ -238,22 +238,21 @@ class Gate:
         }
 
     async def read(self, since, now):
-        if not self.multiplier:
-            contract = await self.get("contracts/" + CONTRACT)
-            mult = Decimal(contract["quanto_multiplier"])
-            if not mult.is_finite() or mult <= 0 or contract["name"] != CONTRACT:
-                raise ValueError("Invalid contract")
-            self.multiplier = mult
         # Bound recovery to a rolling week. Re-read overlaps to catch late fills.
         window = {"from": max(now - 604799, since - 120), "to": now}
-        acct, raw, orders, triggers, fills, closes, finished = await asyncio.gather(
+        acct, raw, orders, triggers, fills, closes, finished, contract = await asyncio.gather(
             self.get("accounts"), self.get("positions/" + CONTRACT),
             self.pages("orders", status="open"), self.pages("price_orders", status="open"),
             self.pages("my_trades_timerange", **window),
             self.pages("position_close", **window), self.pages("orders_timerange", **window),
+            self.get("contracts/" + CONTRACT),
         )
-        if raw.get("user"):
-            self.uid = oid(raw["user"])
+        mult = Decimal(contract["quanto_multiplier"])
+        if not mult.is_finite() or mult <= 0 or contract["name"] != CONTRACT:
+            raise ValueError("Invalid contract")
+        self.multiplier = mult
+        user = raw.get("user") or acct.get("user")
+        self.uid = oid(user) if user else None
         pos = self.position(raw)
         balance, pnl = number(acct["total"]), number(acct["unrealised_pnl"])
         account = {
@@ -266,7 +265,9 @@ class Gate:
                       "tag": str(o.get("text", "")), "filled": self.btc(
                           abs(Decimal(str(o.get("size", 0)))) - abs(Decimal(str(o.get("left", 0)))))}
                      for o in finished if o.get("status") != "open" and o.get("finish_time")]
-        return ({"account": account, "position": pos,
+        return ({"account": account, "position": pos, "gatePrice": optional(contract.get("last_price")),
+                 "gateLeverage": optional(raw.get("leverage")) or optional(raw.get("cross_leverage_limit")),
+                 "gateMode": "ISOLATED" if optional(raw.get("leverage")) else "CROSS",
                  "orders": [self.order(o, pos) for o in orders + triggers if o.get("status") == "open"],
                  "syncedAt": now * 1000},
                 [self.fill(t) for t in fills], [self.closed(c) for c in closes], completed)

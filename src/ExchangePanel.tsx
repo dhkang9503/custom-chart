@@ -1,3 +1,4 @@
+import type { ChartTicket } from './ticket.ts'
 import { useEffect, useState, useRef, useLayoutEffect } from 'react'
 import { Eye, EyeOff, RefreshCw, PanelRightClose, Wallet, X } from 'lucide-react'
 import { layerNames, orderName, orderPrice, orderTint, protective, type Layer } from './gateLayers.ts'
@@ -128,7 +129,8 @@ export function useExchange(enabled: boolean) {
 }
 export type ExchangeView = ReturnType<typeof useExchange>
 
-function ExchangePanel({ view, ranged }: { view: ExchangeView; ranged: boolean }) {
+type Manage = (ticket: ChartTicket) => void
+function ExchangePanel({ view, ranged, manage }: { view: ExchangeView; ranged: boolean; manage: Manage }) {
   const data = view.data
   if (!data)
     return (
@@ -174,6 +176,13 @@ function ExchangePanel({ view, ranged }: { view: ExchangeView; ranged: boolean }
           {usd(account.orderMargin)}
         </small>
       </div>
+      {data.orderSetup && <details className="ex-list">
+        <summary>포지션 주문 설정 · {data.orderEnabled ? '확인 후 주문' : '조회 전용'}</summary>
+        <small>EC2 서명 {data.orderSetup.server ? '설정됨' : '미설정'} · Worker 서명 {data.orderSetup.worker ? '설정됨' : '미설정'}
+          {data.orderSetup.server && data.orderSetup.worker && (data.orderSetup.paired ? ' · 일치' : ' · 불일치')}</small>
+        <small>주문 스위치 {data.orderSetup.enabled ? '켜짐' : '꺼짐'} · 확인 비밀번호 {data.orderSetup.password ? '설정됨' : '미설정'}</small>
+        <small>Gate API 키의 선물 주문 권한은 Gate에서 별도로 확인하세요.</small>
+      </details>}
       <div className="ex-card">
         {position ? (
           <>
@@ -242,6 +251,14 @@ function ExchangePanel({ view, ranged }: { view: ExchangeView; ranged: boolean }
           </div>
         ))}
       </details>)}
+      {data.chartTickets?.filter(t => ['open','partial','unknown','pending'].includes(t.status) || t.protected !== undefined)
+        .map(t => <div className="ex-row" key={t.created}>
+          <span>포지션 작도 · {usd(t.plan.entry)}
+            <small>체결 {qty(t.filled)} / {qty(t.quantity)} BTC</small>
+            {t.protected !== undefined && <small className={t.protected ? '' : 'sc-warn'}>{t.protected ? 'TP·SL 확인' : 'TP·SL 보호 미확인'}</small>}
+          </span>
+          <button className="gt-open" onClick={() => manage(t)}>주문 관리</button>
+        </div>)}
       {ranged && <small>아래 내역은 매매일지의 집계 시작 기준을 적용해요.</small>}
       <details className="ex-list">
         <summary>최근 체결 · {fills.length}</summary>
@@ -291,7 +308,8 @@ function ExchangePanel({ view, ranged }: { view: ExchangeView; ranged: boolean }
   )
 }
 
-export function GatePanel({ view, ranged, docked, ratio, close }: {
+export function GatePanel({ view, ranged, docked, ratio, close, manage }: {
+  manage: Manage
   ranged: boolean
   view: ExchangeView; docked: boolean; ratio?: number; close: () => void
 }) {
@@ -309,10 +327,10 @@ export function GatePanel({ view, ranged, docked, ratio, close }: {
     <div className="sc-wrap">
       <div className="sc-head">
         <Wallet /><h2>Gate</h2>
-        <span className="sc-sync">{view.data?.readOnly ? '서버 조회 전용' : '차트 조회 전용'}</span>
+        <span className="sc-sync">{view.data?.orderEnabled ? '주문 확인 필요' : '조회 전용'}</span>
         <button onClick={close} aria-label="Gate 닫기">{docked ? <PanelRightClose /> : <X />}</button>
       </div>
-      <div className="sc-scroll"><ExchangePanel view={view} ranged={ranged} /></div>
+      <div className="sc-scroll"><ExchangePanel view={view} ranged={ranged} manage={manage} /></div>
     </div>
   </dialog>
 }

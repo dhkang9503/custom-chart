@@ -292,3 +292,66 @@ test('signed webhook retries are idempotent and never touch shared plan revision
   assert.equal(body.events[0].id, events[0].id)
   assert.equal(body.events[0].other, undefined)
 })
+
+test('only confirmed, paired, saved position orders use the dedicated signing key', async () => {
+  const { env, data } = setup()
+  const plan = { entry:45519, stop:45411, target:46853.4, leverage:10, budget:5,
+    entryRate:.05, exitRate:.05, takerRate:.05 }
+  const ticket = { action:'place', requestId:id(), drawingId:'test1', desk:'journal', period:'5m',
+    password:'fixture-only-mock', at:Date.now(), quantity:.0322, margin:147, plan }
+  const send = (v = {}, k = key) =>
+    worker.fetch(request('exchange/ticket',{ room, key:k, ticket:{...ticket,...v} }),env)
+  assert.equal((await send()).status,403)
+  env.TRADE_SECRET=id()+id()
+  assert.equal((await send({},id())).status,403)
+  assert.equal((await send({ action:'market' })).status,400)
+  assert.equal((await send({ password:'' })).status,400)
+  assert.equal((await send({ at:1 })).status,400)
+  assert.equal((await send()).status,409)
+  const {entry,stop,target,...risk} = plan
+  data.set('journalDrawings', [{id:'test1',tool:'position',side:1,
+    points:[{p:entry},{p:target},{p:stop}],risk:{...risk,percent:1}}])
+  assert.equal((await send({desk:'cycle'})).status,409)
+  assert.equal((await send({plan:{...plan,stop:45000}})).status,409)
+  assert.equal((await send({quantity:0.0325})).status,409)
+  let calls = 0
+  env.CHART_API.fetch = async (url,{ headers, method, body }) => {
+    calls++
+    assert.equal(url,api+'/v1/ticket')
+    assert.equal(method,'POST')
+    const raw = JSON.parse(body)
+    assert.deepEqual(raw.plan, plan)
+    assert.equal(raw.quantity, .0322)
+    assert.equal(raw.margin, 147)
+    assert.equal(raw.method,undefined)
+    assert.equal(raw.url,undefined)
+    assert.equal(headers['X-Chart-Signature'],createHmac('sha256',env.TRADE_SECRET)
+      .update([headers['X-Chart-Time'],headers['X-Chart-Nonce'],'POST','/v1/ticket',body].join('\n')).digest('hex'))
+    return Response.json({ result:'accepted',orderId:'1001',password:ticket.password })
+  }
+  const res = await send({ method:'PUT',url:'https://invalid.invalid' })
+  assert.deepEqual(await res.json(),{result:'accepted',orderId:'1001'})
+  assert.equal(calls,1)
+  assert.equal(JSON.stringify([...data]).includes(ticket.password),false)
+  env.CHART_API.fetch = async () => { calls++; throw Error('lost reply') }
+  assert.deepEqual(await (await send()).json(),{error:'unknown'})
+  assert.equal(calls,2)
+})
+
+test('signing setup is checked by an additional read proof without disclosing keys', async () => {
+  const {env}=setup()
+  env.TRADE_SECRET=id()+id()
+  env.CHART_API.fetch = async (url, {headers,method}) => {
+    assert.equal(method,'GET')
+    const target = url.slice(api.length)
+    const msg = [headers['X-Chart-Time'],headers['X-Chart-Nonce'],'GET',target,''].join('\n')
+    assert.equal(headers['X-Chart-Proof'],createHmac('sha256',env.TRADE_SECRET).update(msg).digest('hex'))
+    return Response.json({...payload(),readOnly:false,orderEnabled:true,gatePrice:46000,
+      orderSetup:{ server:true,paired:true,enabled:true,password:true,secret:env.TRADE_SECRET }})
+  }
+  const res = await worker.fetch(request('exchange/snapshot'),env)
+  const data = await res.json()
+  assert.equal(data.orderEnabled,true)
+  assert.equal(JSON.stringify(data).includes(env.TRADE_SECRET),false)
+  assert.equal(data.gatePrice,46000)
+})
