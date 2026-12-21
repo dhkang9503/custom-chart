@@ -2,6 +2,7 @@ import { clamp, DAY, HOUR, periods, type Drawing, type Period, type View } from 
 import { type ExchangeSnapshot, type History } from './exchange.ts'
 import { orderPrice } from './gateLayers.ts'
 import { finalOrder, type FinalExit } from './positionReview.ts'
+import type { GateStart } from './journalRange.ts'
 import { validMissed, type Missed } from './missed.ts'
 import { sizePlan, type RiskPlan } from './risk.ts'
 
@@ -33,7 +34,7 @@ export type JournalItem = {
   finalExit?: FinalExit
 }
 
-export type Book = { drawings: Drawing[]; items: JournalItem[] }
+export type Book = { drawings: Drawing[]; items: JournalItem[]; gateStart?: GateStart }
 export const emptyBook: Book = { drawings: [], items: [] }
 export const isTrade = (i: JournalItem) => !!i.observed || !!i.closed
 export const isPaperTrade = (i: JournalItem) =>

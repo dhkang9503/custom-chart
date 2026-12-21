@@ -3,6 +3,7 @@ import test from 'node:test'
 import { DrawingRoom } from '../worker/index.js'
 import { projectedPnl, sizePlan } from '../src/risk.ts'
 import { importGate, metrics, phaseTime, journalView, isItem, pendingNotes } from '../src/journal.ts'
+import { journalRange, gateHistory } from '../src/journalRange.ts'
 import { bucket, periods, HOUR } from '../src/model.ts'
 
 const plan = {
@@ -329,4 +330,94 @@ test('unfilled reviews stay in the shared journal after the original position is
   assert.equal((await save(2, [], [{ ...item, paper: true }])).status, 400)
   assert.equal((await save(1, [], [{ ...item, title: 'stale' }])).status, 409)
   assert.deepEqual(await (await send('journalRead')).json(), { revision: 2, drawings: [], items: [item] })
+})
+
+function completed(id, at, pnl) {
+  return {
+    id, side: 'SHORT', created: at - 600, period: '5m',
+    closed: { id: 'history-' + id, openedAt: at - 600, at, pnl, fee: -0.2, funding: 0.01, side: 'SHORT' },
+  }
+}
+
+test('the selected Gate trade or its successor starts all lists and statistics without changing the book', () => {
+  const old = { ...completed('old', 1000, 2), planId: draft.id, adherence: '이탈', tags: ['old'] }
+  const edge = { ...completed('edge', 2100, -7), review: 'kept for later' }
+  const newest = { ...completed('newest', 3000, -7), adherence: '지켰다' }
+  const open = { ...draft, id: 'active', created: 3200, observed: { at: 3200 } }
+  const stale = { ...open, id: 'stale', created: 30 }
+  const missed = { ...draft, id: 'missed', missed: { at: 20 } }
+  const paper = { ...completed('paper', 900, 10), paper: true }
+  const items = [edge, missed, old, newest, draft, paper, open, stale]
+  const before = structuredClone(items)
+  const range = journalRange(items, { id: edge.id, include: false })
+  assert.deepEqual(range.items, [missed, newest, paper, open])
+  assert.deepEqual(range.trades, [newest, edge, old])
+  assert.equal(range.first, newest)
+  const stats = metrics(range.items.filter(i => !i.paper))
+  assert.equal(stats.n, 1)
+  assert.equal(stats.pnl, -7)
+  assert.equal(stats.fees, 0.2)
+  assert.equal(stats.funding, 0.01)
+  assert.equal(stats.kept, 1)
+  assert.equal(stats.rated, 1)
+  assert.equal(stats.measured, 0)
+  assert.equal(stats.win, 0)
+  const including = journalRange(items, { id: edge.id, include: true })
+  assert.deepEqual(including.items, [edge, missed, newest, paper, open])
+  assert.equal(including.first, edge)
+  assert.deepEqual(journalRange(items).items, before)
+  assert.deepEqual(items, before)
+})
+
+test('range remains stable across new closes, late imports, and raw Gate fills in the same second', () => {
+  const edge = completed('edge', 2000, 1)
+  const start = { id: edge.id, include: false }
+  const blank = journalRange([edge], start)
+  assert.equal(blank.first, undefined)
+  assert.deepEqual(blank.items, [])
+  const next = completed('next', 2600, 1)
+  const older = completed('old', 1000, 2)
+  const raw = {
+    history: [older.closed, next.closed, edge.closed],
+    fills: [{at:1800}, {at:2100, quantity:1, closedQuantity:1}, {at:2200, quantity:1, closedQuantity:0}],
+    events: [{at:900}, {at:2300}], position: null, orders: [{id:'live'}],
+  }
+  const imported = importGate({ items: [edge], drawings: [], gateStart: start }, raw, '15m')
+  const result = journalRange(imported.items, imported.gateStart)
+  assert.equal(result.items.length, 1)
+  assert.equal(result.items[0].closed.id, next.closed.id)
+  const visible = gateHistory(raw, result.boundary, true)
+  assert.deepEqual(visible.history, [next.closed])
+  assert.deepEqual(visible.fills, [raw.fills[2]])
+  assert.deepEqual(visible.events, [raw.events[1]])
+  assert.equal(visible.orders, raw.orders)
+  assert.deepEqual(gateHistory(raw, undefined, false).fills, [])
+  assert.equal(gateHistory(raw, undefined, true), raw)
+  assert.equal(raw.history.length, 3)
+})
+
+test('journal range is authenticated, shared with other devices, reversible and isolated from old clients', async () => {
+  const { send } = journalRoom()
+  await send('create')
+  const target = completed('edge', 2000, -4)
+  const paper = { ...draft, id: 'paper', paper: true }
+  const items = [draft, paper, target]
+  await send('journalSave', { revision: 0, changes: items })
+  const apply = (gateStart, revision = 1, extra = {}) => send('journalSetStart', { gateStart, revision, ...extra })
+  const start = { id: 'edge', include: false }
+  for (const value of [undefined, {}, [], { id:'edge', include:1 }, { ...start, id:'missing' },
+    { ...start, id:'paper' }, { ...start, id:draft.id }, { ...start, id:'../room' }, { ...start, other:1 }]) {
+    assert.equal((await apply(value)).status, 400)
+  }
+  assert.equal((await apply(start, 1, { key:'b'.repeat(32) })).status, 403)
+  assert.deepEqual(await (await apply(start)).json(), { revision: 2, gateStart: start })
+  const stale = await apply(null)
+  assert.equal(stale.status, 409)
+  assert.deepEqual((await stale.json()).gateStart, start)
+  const updated = { ...target, thesis:'new note' }
+  await send('journalSave', { revision: 2, changes:[updated] })
+  const read = async () => (await send('journalRead')).json()
+  assert.deepEqual(await read(), { revision:3, items:[draft,paper,updated], drawings:[], gateStart:start })
+  assert.equal((await apply(null, 3)).status, 200)
+  assert.deepEqual(await read(), { revision:4, items:[draft,paper,updated], drawings:[] })
 })
