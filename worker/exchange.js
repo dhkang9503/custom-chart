@@ -256,6 +256,21 @@ export async function readExchange(storage, env, member, resource, ticket) {
   }
 }
 
+// Private read-only price feed for the Durable Object. Never included in
+// browser resources and never uses the trading key or a ticket request.
+export async function paperMarket(env, kind, params) {
+  if (!['klines','aggTrades'].includes(kind)) throw Error('Unknown market data')
+  const query = new URLSearchParams({kind})
+  for (const k of ['startTime','endTime','fromId']) {
+    if (Number.isSafeInteger(params[k])) query.set(k,String(params[k]))
+  }
+  const result = await signed(env, '/v1/paper-market?' + query)
+  if (!result.ok) throw Error('Feed '+result.status)
+  const data = await result.json()
+  if (!Array.isArray(data)) throw Error('Invalid market data')
+  return data
+}
+
 async function signed(env, path, body = '') {
   const method = body ? 'POST' : 'GET'
   const time = String(Math.floor(Date.now() / 1000))

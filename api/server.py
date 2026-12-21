@@ -13,7 +13,7 @@ import traceback
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from aiohttp import ClientSession, ClientTimeout, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 from gate import Gate, GateError
 from ledger import Ledger
@@ -106,6 +106,7 @@ class Service:
         self.origin = origin
         self.nonces = {}
         self.healthy = False
+        self.public_market = None
         self.gate = None
         self.wake = asyncio.Event()
         self.lock = asyncio.Lock()
@@ -189,6 +190,42 @@ class Service:
         self.nonces = {n: t for n, t in self.nonces.items() if t >= now - 60}
         self.nonces[nonce] = int(stamp)
         return True
+
+    async def paper_market(self, req):
+        """Internal GET only. Never forward incoming headers or user-supplied URLs."""
+        def reply(body, status=200):
+            return web.json_response(body, status=status, headers={"Cache-Control": "private, no-store"})
+
+        if not self.authenticated(req):
+            return reply({"error": "denied"}, 403)
+        q = req.query
+        kind = q.get("kind")
+        keys = set(q) - {"kind"}
+        if (len(q) != len(set(q)) or kind not in ("klines", "aggTrades") or
+                not all(re.fullmatch(r"[0-9]{1,16}", q[k]) for k in keys)):
+            return reply({"error": "unsupported"}, 400)
+        if keys == {"startTime", "endTime"}:
+            span = int(q["endTime"])-int(q["startTime"])
+            if not 0 <= span <= (60_000 if kind == "aggTrades" else 499*60_000):
+                return reply({"error": "range"}, 400)
+        elif kind != "aggTrades" or keys != {"fromId"}:
+            return reply({"error": "unsupported"}, 400)
+        params = {k: q[k] for k in keys}
+        params["symbol"] = "BTCUSDT"
+        if kind == "klines":
+            params.update(interval="1m", limit="499")
+        else:
+            params["limit"] = "1000"
+        try:
+            async with self.public_market.get("https://fapi.binance.com/fapi/v1/" + kind,
+                                              params=params, allow_redirects=False) as upstream:
+                if upstream.status == 200:
+                    rows = await upstream.json()
+                    if isinstance(rows, list):
+                        return reply(rows)
+        except (ClientError, asyncio.TimeoutError, ValueError):
+            pass
+        return reply({"error": "feed"}, 502)
 
     async def trade(self, req):
         def reply(data, status=200):
@@ -279,6 +316,7 @@ class Service:
 def application(service, keys=None):
     app = web.Application(client_max_size=4096)
     app.router.add_get("/readyz", service.read, allow_head=False)
+    app.router.add_get("/v1/paper-market", service.paper_market, allow_head=False)
     for name in RESOURCES:
         app.router.add_get("/v1/" + name, service.read, allow_head=False)
 
@@ -286,7 +324,9 @@ def application(service, keys=None):
         app.router.add_post("/v1/ticket", service.trade)
 
     async def run(_app):
-        async with ClientSession(timeout=ClientTimeout(total=10)) as session:
+        async with (ClientSession(timeout=ClientTimeout(total=10)) as session,
+                    ClientSession(timeout=ClientTimeout(total=4)) as public):
+            service.public_market = public
             service.gate = Gate(session, *keys)
             service.tickets.connect(session)
             tasks = [asyncio.create_task(job) for job in (

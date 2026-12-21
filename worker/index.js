@@ -1,4 +1,4 @@
-import { runPaper } from './paper.js'
+import { marketReader, runPaper } from './paper.js'
 import { journal } from './journal.js'
 import { exchange, notify, readExchange } from './exchange.js'
 import { ROOM_CAPACITY } from '../src/roomLimits.ts'
@@ -58,7 +58,7 @@ export class DrawingRoom {
     this.env = env
     this.storage = ctx.storage
   }
-  async alarm() { await runPaper(this.storage) }
+  async alarm() { await runPaper(this.storage, marketReader(this.env)) }
 
   async fetch(request) {
     const path = new URL(request.url).pathname
