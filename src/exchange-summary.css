@@ -46,14 +46,14 @@ header .gate-trigger {
 [data-state='warn'] .gate-state {
   color: #ffcc89;
 }
-.gate-trigger > svg {
-  width: 13px;
-  height: 13px;
-  color: #90b1c9;
-}
 .gate-amount {
   color: #f2f7ff;
   font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gate-pnl {
+  flex: none;
 }
 .gate-amount small {
   color: #9eb3c9;
@@ -83,9 +83,14 @@ header .gate-trigger {
     display: none;
   }
 }
-@container (width < 316px) {
-  .gate-pnl {
-    display: none;
+@container (width < 260px) {
+  header .gate-trigger {
+    gap: 4px;
+    padding-inline: 4px;
+  }
+  .gate-long,
+  .gate-short {
+    padding-inline: 4px;
   }
 }
 @container (width < 232px) {
@@ -93,30 +98,57 @@ header .gate-trigger {
     display: none;
   }
 }
-@container (width < 198px) {
-  .gate-amount {
+@container (width < 204px) {
+  .gate-trigger:not(:has(.gate-pnl)) .gate-amount {
     display: none;
   }
+  /* Keep the balance above P&L when the header can't fit both inline. */
+  header .gate-trigger:has(.gate-pnl) {
+    display: grid;
+    grid-auto-flow: column;
+    grid-template-rows: 1fr 1fr;
+    row-gap: 0;
+    line-height: 1.2;
+    text-align: right;
+  }
+  .gate-mark,
+  .gate-long,
+  .gate-short {
+    grid-row: span 2;
+  }
+  .gate-amount,
+  .gate-pnl {
+    order: 1;
+  }
 }
-@container (150px <= width < 198px) {
-  .gate-name {
+@container (150px <= width < 204px) {
+  .gate-trigger:not(:has(.gate-pnl)) .gate-name {
     display: inline;
   }
 }
-@container (width < 126px) {
-  .gate-trigger > svg {
+@container (width < 146px) {
+  .gate-trigger:has(.gate-pnl) .gate-mark {
     display: none;
   }
 }
-@container (width < 102px) {
+@container (width < 128px) {
+  header .gate-trigger:has(.gate-pnl) {
+    font-size: 11px;
+  }
+}
+@container (width < 120px) {
   .gate-trigger :is(.gate-long, .gate-short, .gate-flat) span,
   .gate-state {
     display: none;
   }
 }
-@container (width < 68px) {
-  .gate-trigger > :not(.gate-mark) {
+@container (width < 90px) {
+  .gate-trigger:not(:has(.gate-pnl)) > :not(.gate-mark),
+  .gate-trigger:has(.gate-pnl) > :not(.gate-pnl) {
     display: none;
+  }
+  header .gate-trigger:has(.gate-pnl) {
+    display: flex;
   }
 }
 @media (1150px < width < 1450px) {

@@ -1,4 +1,4 @@
-import { ChevronDown, Wallet } from 'lucide-react'
+import { Wallet } from 'lucide-react'
 import type { ExchangeView } from './ExchangePanel.tsx'
 import type { Position } from './exchange.ts'
 import './exchange-summary.css'
@@ -69,7 +69,6 @@ export function ExchangeSummary({ view, open, toggle, disabled }: {
         ) : (
           <span className="gate-state">{label}</span>
         )}
-        <ChevronDown />
       </button>
     </div>
   )
