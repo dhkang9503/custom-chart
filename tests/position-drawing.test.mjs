@@ -126,6 +126,10 @@ test('preferences remember explicit limits without persisting prices or changing
   })
   try {
     assert.deepEqual(newPositionRisk().risk, baseRisk)
+    for (const unit of ['USDT', '%']) {
+      data.set('risk.v1.personal', JSON.stringify({ unit, risk: '', balance: '1000', leverage: '8' }))
+      assert.deepEqual(newPositionRisk(), { risk: { ...baseRisk, leverage: 8 } })
+    }
     const prefs = {
       ...readPreferences(),
       unit: '%',
