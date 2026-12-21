@@ -129,3 +129,31 @@ test('busy minute continues by aggregate trade id even for equal timestamps',asy
   await runPaper(r.store,read,t+59000)
   assert.equal(r.item().paperExit,'TP')
 })
+
+test('server alarm reads signed fixed market data without a trading key, open browser or Gate request',async()=>{
+  const { DrawingRoom } = await import('../worker/index.js')
+  const { createHmac } = await import('node:crypto')
+  const now = Math.floor((Date.now()-120000)/60000)*60000
+  const r = room([{...paper,created:now,paperSince:now+1000}])
+  await r.read()
+  const paths = []
+  const env = {
+    PROXY_SECRET:'test'.repeat(12),
+    get TRADE_SECRET() { throw Error('trade credential must not be read') },
+    CHART_API:{fetch: async (url,{method,headers,body})=>{
+      const path = url.replace('http://127.0.0.1:8789','')
+      paths.push(path)
+      assert.equal(method,'GET')
+      assert.equal(body,undefined)
+      assert.match(path,/^\/v1\/paper-market\?kind=(klines|aggTrades)&startTime=\d+&endTime=\d+$/)
+      const msg = [headers['X-Chart-Time'],headers['X-Chart-Nonce'],'GET',path,''].join('\n')
+      assert.equal(headers['X-Chart-Signature'],createHmac('sha256',env.PROXY_SECRET).update(msg).digest('hex'))
+      return Response.json(path.includes('klines') ? [[now,45000,45600,44800,44999]]
+        : [{T:now+2000,a:1,p:'45430'},{T:now+3000,a:2,p:'44805'}])
+    }}
+  }
+  await new DrawingRoom({storage:r.store},env).alarm()
+  assert.equal(paths.length,2)
+  assert.equal(r.item().paperExit,'TP')
+  assert.equal(r.alarm(),undefined)
+})

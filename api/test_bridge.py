@@ -7,7 +7,7 @@ import tempfile
 import time
 import unittest
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
@@ -200,6 +200,38 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(ledger.recent("fills", 20)), 1)
             self.assertEqual(len(ledger.recent("history", 20)), 1)
             ledger.db.close()
+
+    async def test_paper_market_only_fixed_signed_public_data(self):
+        def headers(path):
+            stamp, nonce = str(int(time.time())), secrets.token_hex(16)
+            return {"X-Chart-Time": stamp, "X-Chart-Nonce": nonce,
+                    "X-Chart-Signature": signature(self.secret, stamp, nonce, "GET", path)}
+        session = self.svc.public_market = MagicMock()
+        upstream = session.get.return_value.__aenter__.return_value
+        upstream.status = 200
+        upstream.json.return_value = [[60000, 1, 2, 1, 2]]
+        base = "/v1/paper-market?"
+        async with TestClient(TestServer(application(self.svc))) as c:
+            k = base + "kind=klines&startTime=60000&endTime=95000"
+            self.assertEqual((await c.get(k)).status, 403)
+            self.assertEqual((await c.post(k)).status, 405)
+            for query in ("kind=orders&fromId=0", "kind=klines&fromId=0",
+                          "kind=aggTrades&fromId=0&symbol=ETHUSDT", "kind=aggTrades&fromId=0&fromId=1",
+                          "kind=aggTrades&startTime=1&endTime=100000", "kind=klines&url=other"):
+                path = base + query
+                self.assertEqual((await c.get(path, headers=headers(path))).status, 400)
+            session.get.assert_not_called()
+            auth = headers(k)
+            self.assertEqual(await (await c.get(k, headers=auth)).json(), [[60000, 1, 2, 1, 2]])
+            self.assertEqual((await c.get(k, headers=auth)).status, 403)
+            session.get.assert_called_once_with("https://fapi.binance.com/fapi/v1/klines",
+                params={"interval": "1m", "limit": "499", "symbol": "BTCUSDT",
+                        "startTime": "60000", "endTime": "95000"}, allow_redirects=False)
+            path = base + "kind=aggTrades&fromId=12"
+            upstream.status = 503
+            self.assertEqual((await c.get(path, headers=headers(path))).status, 502)
+            session.get.assert_called_with("https://fapi.binance.com/fapi/v1/aggTrades",
+                params={"symbol": "BTCUSDT", "limit": "1000", "fromId": "12"}, allow_redirects=False)
 
     async def test_only_signed_fresh_reads(self):
         def headers(target, delta=0):

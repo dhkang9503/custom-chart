@@ -1,5 +1,6 @@
 // Only public BTCUSDT perpetual data. No exchange credentials, account APIs or
 // order submission code are used by the alarm.
+import { paperMarket } from './exchange.js'
 import { isPaperTrade } from '../src/journal.ts'
 import { projectedPnl, sizePlan } from '../src/risk.ts'
 
@@ -65,10 +66,25 @@ export function advance(item, tick) {
   }}
 }
 
+// Use the chart server's dedicated public-data client. Both transports
+// use the same symbol, contract, candle interval and aggregate trade ids.
+export function marketReader(env) {
+  return async (endpoint, params) => {
+    if (env?.CHART_API && env.PROXY_SECRET) {
+      try {
+        return await paperMarket(env, endpoint, params)
+      } catch {
+        // API rollout or outage. Keep checking the same public data directly.
+      }
+    }
+    return publicData(endpoint, params)
+  }
+}
+
 async function publicData(endpoint, params) {
   const url = new URL('https://fapi.binance.com/fapi/v1/'+endpoint)
   url.search = new URLSearchParams({symbol:'BTCUSDT', ...params})
-  const response = await fetch(url, {signal:AbortSignal.timeout(8000)})
+  const response = await fetch(url.href, {signal:AbortSignal.timeout(8000)})
   if (!response.ok) throw Error('HTTP '+response.status)
   const data = await response.json()
   if (!Array.isArray(data)) throw Error('Invalid market feed')
@@ -81,7 +97,7 @@ async function publicData(endpoint, params) {
 async function scan(initial, job, until, read) {
   let item = initial
   const cursor = {...job, failed:false}
-  const rows = await read('klines', {interval:'1m', startTime:job.next, endTime:until, limit:499})
+  const rows = await read('klines', {interval:'1m', startTime:job.next, endTime:Math.min(until,job.next+499*minute-1), limit:499})
   if (!rows.length) throw Error('No bars')
   let pages = 0
   for (const row of rows) {
