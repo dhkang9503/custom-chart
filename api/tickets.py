@@ -1,7 +1,6 @@
 """Confirmed BTC_USDT entry orders. No execution or retry from the sync loop."""
 import asyncio
 import hashlib
-import hmac
 import json
 import re
 import secrets
@@ -94,7 +93,6 @@ class Tickets:
         self.db = db
         self.credentials = credentials
         self.client = None
-        self.failures = []
         db.execute('''CREATE TABLE IF NOT EXISTS chart_orders (
             tag TEXT PRIMARY KEY, drawing TEXT, order_id TEXT, request TEXT UNIQUE, created INTEGER,
             state TEXT, qty REAL, filled REAL, plan TEXT, period TEXT, first_fill INTEGER)''')
@@ -102,17 +100,6 @@ class Tickets:
     def connect(self, session):
         if self.credentials:
             self.client = OrderGate(session, *self.credentials[:2])
-
-    def authorize(self, password):
-        require(self.client and self.credentials, 'locked')
-        now = time.monotonic()
-        self.failures = [t for t in self.failures if now - t < 300]
-        require(len(self.failures) < 5, 'limited')
-        if not isinstance(password, str) or not hmac.compare_digest(
-                password.encode(), self.credentials[2].encode()):
-            self.failures.append(now)
-            raise Blocked('auth')
-        self.failures.clear()
 
     def reconcile(self, snap, fills, completed):
         # Exact client tags also resolve lost HTTP replies after a restart.
@@ -211,7 +198,8 @@ class Tickets:
         require(not filled, 'changed')
 
     async def execute(self, data, user):
-        self.authorize(data.get('password'))
+        require(self.client and self.credentials, 'locked')
+        require(data.get('version') == 2, 'invalid')
         action, drawing, req = (data.get(k) for k in ('action','drawingId','requestId'))
         require(action in ('place','replace','cancel') and isinstance(drawing, str) and
                 re.fullmatch('[a-zA-Z0-9_-]{1,90}', drawing) and isinstance(req, str) and

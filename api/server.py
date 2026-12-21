@@ -62,26 +62,22 @@ def signature(secret, stamp, nonce, method, path, payload=""):
 
 
 def setup_status(config):
-    # Only booleans and a proof check reach paired browsers. No credentials in responses.
+    # Only the protocol version and status flags reach paired browsers. No credentials in responses.
     secret = config.get("TRADE_SECRET")
-    password = config.get("GATE_ORDER_PASSWORD")
     return (secret if isinstance(secret, str) and len(secret) >= 32 and secret != config["PROXY_SECRET"] else None,
-            config.get("TRADING_ENABLED") == "1",
-            isinstance(password, str) and 16 <= len(password) <= 128 and password not in (
-                secret, config["PROXY_SECRET"], config["GATE_API_SECRET"], config.get("GATE_TRADE_SECRET")))
+            config.get("TRADING_ENABLED") == "1")
 
 
 def order_config(config):
     # Legacy TRADING_ENABLED alone must never restore the retired order routes.
-    secret, enabled, valid = setup_status(config)
-    if not secret or not enabled or not valid:
+    secret, enabled = setup_status(config)
+    if not secret or not enabled:
         return None
-    password = config["GATE_ORDER_PASSWORD"]
     key, signing = config.get("GATE_TRADE_KEY"), config.get("GATE_TRADE_SECRET")
     if key is None and signing is None:
         key, signing = config["GATE_API_KEY"], config["GATE_API_SECRET"]
-    if key and signing:
-        return key, signing, password, secret
+    if key and signing and secret not in (signing, config["GATE_API_SECRET"]):
+        return key, signing, secret
 
 
 def settings():
@@ -179,7 +175,7 @@ class Service:
     def authenticated(self, req, payload=""):
         secret = self.secret
         if req.method == "POST" and req.raw_path == "/v1/ticket" and self.tickets.credentials:
-            secret = self.tickets.credentials[3]
+            secret = self.tickets.credentials[2]
         elif req.method != "GET":
             return False
         stamp, nonce, mac = (req.headers.get("X-Chart-" + k, "") for k in ("Time","Nonce","Signature"))
@@ -242,7 +238,7 @@ class Service:
             # be able to satisfy the rollout check for this service.
             version = {}
             if self.setup and fresh:
-                version = {"deskVersion": 1, "pid": os.getpid(), "quote": bool(snap.get("gatePrice"))}
+                version = {"deskVersion": 2, "pid": os.getpid(), "quote": bool(snap.get("gatePrice"))}
             return reply({"ready": ready, "readOnly": read_only, **version, **({"tradeGuarded": True} if guarded else {})},
                          200 if ready else 503)
         if not self.authenticated(req):
@@ -260,13 +256,13 @@ class Service:
             return reply({**info, "error": "stale"}, 503)
         if name in ("snapshot", "desk"):
             if self.setup:
-                key, enabled, password = self.setup
+                key, enabled = self.setup
                 stamp, nonce = (req.headers["X-Chart-" + k] for k in ("Time", "Nonce"))
                 proof = req.headers.get("X-Chart-Proof", "")
                 paired = bool(key and re.fullmatch("[a-f0-9]{64}", proof) and hmac.compare_digest(
                     signature(key, stamp, nonce, "GET", req.raw_path), proof))
                 info["orderSetup"] = {"server": bool(key), "paired": paired,
-                                      "enabled": enabled, "password": password}
+                                      "enabled": enabled, "version": 2}
                 info["orderEnabled"] = info["orderEnabled"] and paired
             return reply({**snap, **info, "chartTickets": self.tickets.view(snap),
                           "fills": self.ledger.recent("fills", 100),

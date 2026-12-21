@@ -1,5 +1,5 @@
 import { positionPlan } from '../src/position.ts'
-import { samePlan, sizeTicket, ticketErrors } from '../src/ticket.ts'
+import { samePlan, sizeTicket, ticketErrors, ticketVersion } from '../src/ticket.ts'
 import { actions } from '../src/exchange.ts'
 
 const prefix = '/api/exchange/'
@@ -157,11 +157,11 @@ const configured = (env) => typeof env.TRADE_SECRET === 'string' &&
 async function submit(storage, env, paired, ticket) {
   if (!configured(env)) return response({ error: 'locked' }, 403)
   if (!ticket || !['place', 'replace', 'cancel'].includes(ticket.action) ||
-      typeof ticket.password !== 'string' || ticket.password.length < 16 ||
+      ticket.version !== ticketVersion ||
       !token.test(ticket.requestId) || !Number.isSafeInteger(ticket.at) ||
       Math.abs(Date.now() - ticket.at) >= 30000) return response({ error: 'invalid' }, 400)
-  const { action, drawingId, requestId, password, at, orderId } = ticket
-  const command = { action, drawingId, requestId, password, at, orderId }
+  const { action, drawingId, requestId, version, at, orderId } = ticket
+  const command = { action, drawingId, requestId, version, at, orderId }
   // Read the authoritative drawing at confirmation time. No client-supplied
   // size, arbitrary endpoint, or drawing from a historical replay is trusted.
   if (action !== 'cancel') {
@@ -237,9 +237,10 @@ export async function readExchange(storage, env, member, resource, ticket) {
       if (resource === 'desk' && !setup) throw new ApiFailure('missing_order_setup')
       if (setup) payload.orderSetup = {
         worker: configured(env), server: setup.server === true, paired: setup.paired === true,
-        enabled: setup.enabled === true, password: setup.password === true,
+        enabled: setup.enabled === true, version: setup.version === ticketVersion ? ticketVersion : 0,
       }
-      payload.orderEnabled = configured(env) && setup?.paired === true &&
+      payload.orderEnabled = configured(env) && setup?.version === ticketVersion && setup.paired === true &&
+        setup.server === true && setup.enabled === true &&
         data.readOnly === false && data.orderEnabled === true
       if (Array.isArray(data.chartTickets)) payload.chartTickets = data.chartTickets
       for (const k of ['gateLeverage','gatePrice']) if (Number.isFinite(data[k])) payload[k] = data[k]

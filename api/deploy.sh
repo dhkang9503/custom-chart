@@ -55,7 +55,7 @@ body = sys.stdin.buffer.read()
 if not body:
     sys.exit(1)
 status = json.loads(body)
-if status.get("deskVersion") != 1 or str(status.get("pid")) != sys.argv[1]:
+if status.get("deskVersion") != 2 or str(status.get("pid")) != sys.argv[1]:
     sys.exit(1)
 if status.get("ready") is not True or not (status.get("readOnly") is True or status.get("tradeGuarded") is True):
     sys.exit(1)
