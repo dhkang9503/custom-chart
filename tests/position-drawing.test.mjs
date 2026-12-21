@@ -2,7 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { hit } from '../src/draw.ts'
 import {
+  addPositionPoint,
   baseRisk,
+  positionResult,
+  positionLevelIndex,
+  priceKeys,
   dragPosition,
   positionHit,
   positionPlan,
@@ -18,7 +22,7 @@ import {
   rememberPreferences,
   riskSettings,
 } from '../src/positionDefaults.ts'
-import { sizePlan } from '../src/risk.ts'
+import { sizeAtStop, sizePlan } from '../src/risk.ts'
 import { validDrawings } from '../worker/validation.js'
 
 const long = {
@@ -49,29 +53,71 @@ test('the touch crosshair can stay in place after confirmation without duplicati
     const [entry, target, stop] = d.points
     const first = { ...d, points: [entry] }
     assert.equal(previewPosition(first, { ...entry, p: entry.p + 0.03 }), first)
-    const second = previewPosition(first, target)
-    assert.deepEqual(second.points, [entry, target])
-    assert.equal(previewPosition(second, target), second)
+    const second = previewPosition(first, stop)
+    assert.deepEqual(second.points, [entry, stop])
+    assert.equal(positionLevelIndex(second, 1), 2)
+    assert.equal(previewPosition(second, stop), second)
     assert.equal(previewPosition(second, entry), second)
-    assert.deepEqual(previewPosition(second, stop), d)
+    assert.deepEqual(previewPosition(second, target), d)
     assert.equal(first.points.length, 1)
     assert.equal(second.points.length, 2)
   }
 })
 
-test('entry, target and stop resolve direction on either side and allow a retry of just the last price', () => {
+test('entry, stop and target resolve direction on either side and allow a retry of just the last price', () => {
   for (const d of [long, short]) {
     assert.equal(positionStepError(d.points.slice(0, 1)), undefined)
-    assert.equal(positionStepError(d.points.slice(0, 2)), undefined)
-    assert.equal(positionStepError(d.points), undefined)
-    assert.match(positionStepError([...d.points.slice(0, 2), d.points[1]]), /손절가/)
+    const [entry, target, stop] = d.points
+    const partial = addPositionPoint([entry], stop)
+    assert.equal(positionStepError(partial), undefined)
+    assert.equal(positionStepError(addPositionPoint(partial, target)), undefined)
+    assert.match(positionStepError(addPositionPoint(partial, stop)), /익절가/)
+    assert.match(positionStepError(addPositionPoint(partial, entry)), /익절가/)
     assert.ok(validPosition(d))
     const r = sizePlan(positionPlan(d))
     assert.equal(r.side, d.id.toUpperCase())
     assert.ok(r.loss <= d.risk.budget && r.netR < r.grossR)
   }
-  assert.match(positionStepError([long.points[0], long.points[0]]), /익절가/)
+  assert.match(positionStepError([long.points[0], long.points[0]]), /손절가/)
   assert.ok(positionStepError([{ p: 0 }]))
+})
+
+test('stop-first sizing matches saved long and short drawings without a target or a change to stored order', () => {
+  assert.deepEqual(priceKeys, ['entry', 'stop', 'target'])
+  for (const d of [long, short]) {
+    const [entry, target, stop] = d.points
+    const first = addPositionPoint([], entry)
+    const partial = addPositionPoint(first, stop)
+    const pending = { ...d, points: partial }
+    assert.equal(validDrawings([pending]), false)
+    const r = positionResult(pending)
+    const result = sizePlan(positionPlan(d))
+    assert.equal(r.side, d.id.toUpperCase())
+    assert.ok(r.quantity > 0 && r.initial > 0 && r.loss <= d.risk.budget)
+    assert.equal('profit' in r || 'netR' in r, false)
+    assert.deepEqual(r, sizeAtStop({ ...d.risk, entry: entry.p, stop: stop.p }))
+    for (const field of Object.keys(r)) assert.equal(r[field], result[field])
+    const completed = { ...d, points: addPositionPoint(partial, target) }
+    assert.deepEqual(completed, d)
+    assert.deepEqual(positionResult(completed), result)
+    assert.deepEqual(withPlan(d, positionPlan(d), d.risk.percent), d)
+    const fartherTarget = { ...target, p: 2 * target.p - entry.p }
+    const changed = positionResult({ ...d, points: addPositionPoint(partial, fartherTarget) })
+    assert.equal(changed.initial, r.initial)
+    assert.equal(changed.quantity, r.quantity)
+    assert.ok(changed.netR > result.netR)
+  }
+})
+
+test('stop-only sizing respects minimum quantity and rejects zero risk distance', () => {
+  const args = { ...baseRisk, entry: 50000, stop: 49900 }
+  assert.ok(sizeAtStop({ ...args, stop: args.entry }).error)
+  assert.ok(sizeAtStop({ ...args, stop: NaN }).error)
+  assert.ok(sizeAtStop({ ...args, budget: 0.001 }).error)
+  const r = sizeAtStop(args)
+  assert.equal(r.quantity, 0.0333)
+  assert.equal(r.initial.toFixed(2), '167.33')
+  assert.equal(r.loss.toFixed(2), '4.99')
 })
 
 test('dragging stops preserves risk, changing leverage changes margin, and moving the entire shape preserves distances', () => {

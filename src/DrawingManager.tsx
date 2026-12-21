@@ -3,7 +3,7 @@ import { Eye, EyeOff, Lock, Unlock, Settings2, Palette, Trash2, X } from 'lucide
 import { boxCaption, drawingColor, price, type Drawing } from './model.ts'
 import type { useLocalList } from './preferences.ts'
 
-import { positionPlan } from './position.ts'
+import { positionPlan, priceKeys } from './position.ts'
 import { sizePlan } from './risk.ts'
 import { netRatio } from './PositionTags.tsx'
 
@@ -56,16 +56,18 @@ export function DrawingManager({ drawings, locked, hidden, globalLock, shared, c
             {toggle(items, name(tool) + ' 전체', true)}
           </div>
           {items.map(d => {
-            const r = tool === 'position' ? sizePlan(positionPlan(d)) : undefined
+            const plan = tool === 'position' ? positionPlan(d) : undefined
+            const r = plan && sizePlan(plan)
             const title = (d.side ? '현재' : '과거') + ' · ' +
               (tool === 'box' ? boxCaption(d) || name(tool) : r?.side ? (r.side==='LONG'?'롱':'숏') + ' ' + d.risk!.leverage + '×' : name(tool))
-            const values = d.points.map(p => price(p.p, 1)).join(' → ')
+            const prices = plan ? priceKeys.map(key => plan[key]) : d.points.map(p => p.p)
+            const values = prices.map(p => price(p, 1)).join(' → ')
             const label = title + ' ' + values
             const fixed = locked.has(d.id)
             return <div key={d.id} className="layer-row" data-hidden={hidden.has(d.id)}>
               <div className="layer-name">
                 <strong style={{color:r?.side ? (r.side==='LONG'?'#46dfbc':'#ff8295') : drawingColor(d)}}>{title}</strong>
-                <small>{r ? '진입 · 익절 · 손절' : ''} {values}</small>
+                <small>{r ? '진입 · 손절 · 익절' : ''} {values}</small>
                 {r && ('error' in r ? <small>{r.error}</small> :
                   <small className="pos-compare">수수료 전 1 : {price(r.grossR,2)} · 후 {netRatio(r.netR)} · 증거금 {price(r.initial,2)} USDT</small>)}
               </div>
