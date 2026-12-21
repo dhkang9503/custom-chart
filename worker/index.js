@@ -128,6 +128,7 @@ export class DrawingRoom {
       switch (action) {
         case 'journalRead':
         case 'journalSave':
+        case 'journalSetStart':
         case 'journalDeletePaper':
           return journal(tx, args, reply)
         case 'read':

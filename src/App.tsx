@@ -105,6 +105,7 @@ import Sharing from './Sharing.tsx'
 import { focusView, invitation } from './room.ts'
 import { shared, personalDrawings, useWorkspace, type Workspace } from './workspace.ts'
 
+import { gateHistory } from './journalRange.ts'
 import { useJournal } from './useJournal.ts'
 import { JournalPanel, JournalBar, useJournalPage, type Replay } from './JournalPanel.tsx'
 import { PositionEditor, type PlanNotes } from './PositionEditor.tsx'
@@ -149,9 +150,16 @@ export default function App() {
   const [positionEditor, setPositionEditor] = useState<{item:Drawing; saving:boolean}>()
   const [dragged,setDragged] = useState<Drawing>()
   const exchangeEnabled = shared && cycle.status !== '연결 권한 없음'
-  const exchange = useExchange(exchangeEnabled)
-  const book = useJournal(journal,exchange.data)
-  const page = useJournalPage(book,exchange.data)
+  const rawExchange = useExchange(exchangeEnabled)
+  const book = useJournal(journal,rawExchange.data)
+  const dataInRange = useMemo(() => rawExchange.data &&
+    gateHistory(rawExchange.data, book.range.boundary, book.ready),
+    [rawExchange.data, book.range.boundary, book.ready])
+  const exchange = {
+    ...rawExchange, data: dataInRange,
+    overlay: rawExchange.overlay && dataInRange ? { ...rawExchange.overlay, ...dataInRange } : undefined,
+  }
+  const page = useJournalPage(book,rawExchange.data)
   const volumeLayers = useVolumeLayers(journal)
   const {doc,setDoc,status,conflict,choose,epoch} = journal ? book : cycle
   const count = cycle.count
@@ -1337,7 +1345,7 @@ export default function App() {
       {showBook && <JournalPanel journal={book} state={page} gate={exchange.data} go={go} drawPosition={startPosition}
         editMissed={item=>setMissedEdit({seed:item,original:item})}
         wide={dock.wide} ratio={dock.ratio} close={dock.wide?dock.toggle:()=>showJournal(false)}/>}
-      {gateOpen && <GatePanel view={exchange} docked={dock.wide} ratio={dock.ratio}
+      {gateOpen && <GatePanel ranged={!!book.range.start} view={exchange} docked={dock.wide} ratio={dock.ratio}
         close={() => { showGate(false); if (dock.wide) dock.toggle() }} />}
       {!journal && (scenarios || dock.wide) && (
         <ScenarioPanel

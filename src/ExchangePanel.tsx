@@ -128,7 +128,7 @@ export function useExchange(enabled: boolean) {
 }
 export type ExchangeView = ReturnType<typeof useExchange>
 
-function ExchangePanel({ view }: { view: ExchangeView }) {
+function ExchangePanel({ view, ranged }: { view: ExchangeView; ranged: boolean }) {
   const data = view.data
   if (!data)
     return (
@@ -242,6 +242,7 @@ function ExchangePanel({ view }: { view: ExchangeView }) {
           </div>
         ))}
       </details>)}
+      {ranged && <small>아래 내역은 매매일지의 집계 시작 기준을 적용해요.</small>}
       <details className="ex-list">
         <summary>최근 체결 · {fills.length}</summary>
         {fills.map((f) => (
@@ -290,7 +291,8 @@ function ExchangePanel({ view }: { view: ExchangeView }) {
   )
 }
 
-export function GatePanel({ view, docked, ratio, close }: {
+export function GatePanel({ view, ranged, docked, ratio, close }: {
+  ranged: boolean
   view: ExchangeView; docked: boolean; ratio?: number; close: () => void
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
@@ -310,7 +312,7 @@ export function GatePanel({ view, docked, ratio, close }: {
         <span className="sc-sync">{view.data?.readOnly ? '서버 조회 전용' : '차트 조회 전용'}</span>
         <button onClick={close} aria-label="Gate 닫기">{docked ? <PanelRightClose /> : <X />}</button>
       </div>
-      <div className="sc-scroll"><ExchangePanel view={view} /></div>
+      <div className="sc-scroll"><ExchangePanel view={view} ranged={ranged} /></div>
     </div>
   </dialog>
 }
