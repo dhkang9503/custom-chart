@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
   BookOpen,
-  Calculator,
+  ChartNoAxesCombined,
   ChevronRight,
   Eye,
   EyeOff,
@@ -10,7 +10,6 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
-import { money } from './Calculator.tsx'
 import { PositionRisk } from './PositionRisk.tsx'
 import { exitReview } from './positionReview.ts'
 import {
@@ -29,7 +28,7 @@ import {
   type JournalItem,
   type Stage,
 } from './journal.ts'
-import { price } from './model.ts'
+import { money, price, type Drawing } from './model.ts'
 import { useLocalList } from './preferences.ts'
 import { sizePlan, projectedPnl, type RiskPlan } from './risk.ts'
 import type { ExchangeSnapshot } from './exchange.ts'
@@ -102,9 +101,13 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
     select(i?.id ?? '')
     live()
   }
-  function markers(): Guides | undefined {
+  function markers(visible: Drawing[], editingPosition: boolean): Guides | undefined {
     if (!item || !source || (!phase && isTrade(item))) return
     const plan = source.plan
+    if (!phase && plan && !item.paper && layers.drawings && (editingPosition || visible.some(d =>
+      d.tool === 'position' && d.points[0].p === plan.entry &&
+      d.points[1].p === plan.target && d.points[2].p === plan.stop
+    ))) return
     const o = item.observed,
       h = item.closed
     const at = startAt(item)
@@ -161,11 +164,10 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
 type PageState = ReturnType<typeof useJournalPage>
 export type Replay = (i: JournalItem, phase: Stage, at?: number) => void
 
-export function JournalBar({ state, go, now, calculating, children }: {
+export function JournalBar({ state, go, now, children }: {
   state: PageState
   go: Replay
   now: () => void
-  calculating: boolean
   children: ReactNode
 }) {
   const { item, phase, layers, setLayer } = state
@@ -194,7 +196,7 @@ export function JournalBar({ state, go, now, calculating, children }: {
         최근
       </button>
       <div className="spacer" />
-      {keys(layerNames).filter((k) => !calculating || k === 'drawings').map((k) => (
+      {keys(layerNames).map((k) => (
         <button key={k} aria-pressed={layers[k]} onClick={() => setLayer(k, !layers[k])}>
           {layers[k] ? <Eye /> : <EyeOff />}
           {layerNames[k]}
@@ -235,9 +237,9 @@ type Props = {
   close: () => void
   wide: boolean
   ratio?: number
-  calculator: (plan?: RiskPlan) => void
+  drawPosition: (plan?: RiskPlan) => void
 }
-export function JournalPanel({ journal: j, state: s, gate, go, close, wide, ratio, calculator }: Props) {
+export function JournalPanel({ journal: j, state: s, gate, go, close, wide, ratio, drawPosition }: Props) {
   const { items, current, item, page, show } = s
   const plans = items.filter((i) => !isTrade(i) && !items.some((t) => t.planId === i.id))
   const completed = items.filter((i) => i.closed && !!i.paper === s.paper)
@@ -316,7 +318,7 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
         {!j.ready ? (
           <p className="j-hint">{j.status}</p>
         ) : item ? (
-          <Detail key={item.id} {...{ item, j, s, gate, go, plans, calculator }} />
+          <Detail key={item.id} {...{ item, j, s, gate, go, plans, drawPosition }} />
         ) : page === 'plan' ? (
           <>
             <JournalGroup title="현재 포지션" action={<small>Gate · 조회 전용</small>}>
@@ -343,8 +345,8 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
                     : '진입 전 가격과 손실 한도를 정해 두면 체결 후 비교할 수 있어요.'}
                 </p>
               )}
-              <button className="j-primary" onClick={() => calculator()}>
-                <Calculator />새 계획 계산
+              <button className="j-primary" onClick={() => drawPosition()}>
+                <ChartNoAxesCombined />포지션 작도
               </button>
             </JournalGroup>
             {!!completed.length && (
@@ -483,7 +485,7 @@ type DetailProps = {
   item: JournalItem
   go: Replay
   plans: JournalItem[]
-  calculator: Props['calculator']
+  drawPosition: Props['drawPosition']
 }
 function PaperDelete({ item, j, cancel }: { item: JournalItem; j: Journal; cancel: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -516,7 +518,7 @@ function PaperDelete({ item, j, cancel }: { item: JournalItem; j: Journal; cance
     </dialog>
   )
 }
-function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
+function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
   const source = planOf(i, s.items)
   const plan = source.plan
   const r = plan && sizePlan(plan)
@@ -707,8 +709,8 @@ function Detail({ j, s, gate, item: i, go, plans, calculator }: DetailProps) {
         <JournalGroup
           title={`저장한 계획 · ${plan.leverage}×`}
           action={
-            <button className="j-link" onClick={() => calculator(plan)}>
-              계산기로 열기
+            <button className="j-link" onClick={() => drawPosition(plan)}>
+              포지션으로 열기
             </button>
           }
         >

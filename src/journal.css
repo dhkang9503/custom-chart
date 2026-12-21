@@ -44,21 +44,9 @@
   color: #c5e5ff;
 }
 .desk-switch svg,
-.desk-calc svg,
 .j-link svg {
   width: 15px;
   height: 15px;
-}
-.desk-calc {
-  border: 1px solid #5a4429;
-  background: #2b2219;
-  color: #ffc278;
-  font-weight: 600;
-  font-size: 12px;
-}
-.desk-calc[aria-expanded='true'] {
-  background: #ffc16c;
-  color: #201708;
 }
 .desk header .plan-open {
   flex: none;
@@ -163,7 +151,7 @@
 .j-head > svg {
   color: #adbbff;
 }
-.j-calc .j-head > svg {
+.pos-editor .j-head > svg {
   color: #ffc379;
 }
 .j-head b {
@@ -291,7 +279,7 @@
   letter-spacing: -0.4px;
   overflow-wrap: anywhere;
 }
-.j-calc .j-banner div:first-child strong,
+.pos-editor .j-banner div:first-child strong,
 .j-info .j-amber {
   color: var(--accent);
 }
@@ -552,14 +540,6 @@
   border-radius: 4px;
   touch-action: none;
 }
-.trade-guide button:enabled {
-  cursor: ns-resize;
-  pointer-events: auto;
-}
-.trade-guide button:enabled:hover {
-  color: inherit;
-  background: #27364a;
-}
 .j-replay-mode {
   display: flex;
   flex-wrap: wrap;
@@ -637,45 +617,13 @@
 .j-stack .j-scroll > * + * {
   margin-top: 10px;
 }
-.j-price-actions small {
-  margin-right: auto;
-}
-.j-price-actions .j-reset {
-  gap: 4px;
-  color: #b7c6d9;
-}
-.calc-prices button {
-  flex: 0 1 160px;
-  min-width: 0;
-  font-size: 12px;
-  gap: 8px;
-}
-.calc-prices b {
-  color: #ffb547;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 100%;
-}
-.calc-prices .stop b {
-  color: #ff8295;
-}
-.calc-prices .target b {
-  color: #46dfbc;
-}
-@container charts (max-width: 950px) {
-  .calc-prices button {
-    gap: 2px;
-    font-size: 11px;
-  }
-}
 @container charts (max-width: 530px) {
   .j-stack footer .toolList {
-    flex: 7;
+    flex: 8;
     gap: 0;
     min-width: 0;
   }
-  .j-stack footer:not(.calc-prices) button {
+  .j-stack footer button {
     min-width: 0;
     padding-inline: 1px;
     flex: 1;
@@ -690,7 +638,6 @@
   }
   .desk .coin,
   .desk-switch svg,
-  .desk-calc span,
   .desk .timezone {
     display: none;
   }
@@ -814,7 +761,6 @@
     padding: 0 5px;
     font-size: 11px;
   }
-  .desk .desk-calc,
   .desk header .header-action {
     min-width: 31px;
     padding: 0 5px;

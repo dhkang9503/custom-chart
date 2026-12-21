@@ -1,3 +1,5 @@
+import type { PositionSettings } from './position.ts'
+
 export const HOUR = 3600000
 export const DAY = HOUR * 24
 export const START = Date.UTC(2020, 2, 9)
@@ -32,7 +34,7 @@ export type Point = { t: number; p: number; snapped?: true }
 export type XY = { x: number; y: number }
 export type Mode = 'free' | 'sync' | 'map'
 export type Magnet = 'off' | 'weak' | 'strong'
-export type Tool = 'pointer' | 'fib' | 'line' | 'horizontal' | 'box' | 'channel' | 'measure'
+export type Tool = 'pointer' | 'fib' | 'line' | 'horizontal' | 'box' | 'channel' | 'measure' | 'position'
 export const boxTones = {
   support: { name: '지지', color: '#a3ed67' },
   resistance: { name: '저항', color: '#ff6243' },
@@ -53,6 +55,7 @@ export type Drawing = {
   side: Side
   tool: Exclude<Tool, 'pointer'>
   points: Point[]
+  risk?: PositionSettings
   projected?: boolean
   ray?: boolean
   extendRight?: boolean
@@ -105,7 +108,7 @@ export type View = { center: number; span: number; scale?: Scale }
 export type Anchors = Pair<Point[]>
 export const anchorNames = 'ABCD'
 export type AnchorRange = [first: number, last: number] // inclusive indices into the saved pairs
-export const pointCount = { fib: 2, line: 2, horizontal: 1, box: 2, channel: 3, measure: 2 }
+export const pointCount = { fib: 2, line: 2, horizontal: 1, box: 2, channel: 3, measure: 2, position: 3 }
 export const opposite = (side: Side): Side => (side === 0 ? 1 : 0)
 export const pair = <T>(fn: (s: Side) => T): Pair<T> => [fn(0), fn(1)]
 export const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v))
@@ -115,6 +118,7 @@ export const price = (p: number, decimals = 1) =>
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   })
+export const money = (n?: number | null) => n == null || !Number.isFinite(n) ? '—' : price(n, 2)
 export const percent = (p: number) => (p > 0 ? '+' : '') + p.toFixed(2) + '%'
 export function bucket(time: number, step: number) {
   const offset = step === 7 * DAY ? 4 * DAY : 0 // weekly candles open on Monday at 00:00 UTC

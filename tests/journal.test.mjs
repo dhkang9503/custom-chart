@@ -287,3 +287,26 @@ test('journal private CAS never rewrites the existing room, even on stale saves'
   assert.deepEqual(data.get('room'), original)
   assert.deepEqual((await (await send('read')).json()).drawings, [item])
 })
+
+test('two linked devices round-trip position drawings and a separate saved plan', async () => {
+  const { send } = journalRoom()
+  const key = 'b'.repeat(32)
+  const ticket = 'c'.repeat(32)
+  await send('create')
+  await send('invite', { ticket })
+  await send('join', { key, ticket })
+  const { entry, stop, target, ...risk } = plan
+  const position = {
+    id: 'idea', side: 1, tool: 'position', risk,
+    points: [entry, target, stop].map((p, t) => ({ p, t })),
+  }
+  const drawings = [position]
+  const changes = [{ ...draft, snapshot: [] }]
+  assert.equal((await send('journalSave', { revision: 0, drawings, changes })).status, 200)
+  assert.deepEqual(await (await send('journalRead', { key })).json(), { revision: 1, drawings, items: changes })
+  const updated = [{ ...position, risk: { ...risk, leverage: 5 } }]
+  assert.equal((await send('journalSave', { key, revision: 1, drawings: updated, changes: [] })).status, 200)
+  assert.deepEqual(await (await send('journalRead')).json(), { revision: 2, drawings: updated, items: changes })
+  assert.equal((await send('save', { revision: 1, drawings })).status, 200)
+  assert.deepEqual((await (await send('read', { key })).json()).drawings, drawings)
+})

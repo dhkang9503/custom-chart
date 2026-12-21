@@ -1,3 +1,4 @@
+import { validPosition } from '../src/position.ts'
 import { isBoxTone, pointCount, validBoxLabel } from '../src/model.ts'
 
 // Only data needed for rendering belongs in the shared document.
@@ -26,9 +27,11 @@ export function validDrawings(list) {
             (k) => ['p', 't'].includes(k) || (k === 'snapped' && typeof p[k] === 'boolean'),
           ),
       ) ||
+      !validPosition(d) ||
       !Object.keys(d).every(
         (k) =>
           ['id', 'side', 'tool', 'points'].includes(k) ||
+          (d.tool === 'position' && k === 'risk') ||
           (d.tool !== 'box' && k === 'tone' && isBoxTone(d.tone)) ||
           (d.tool === 'box' && k === 'boxTone' && isBoxTone(d.boxTone)) ||
           (d.tool === 'box' && k === 'boxLabel' && validBoxLabel(d.boxLabel)) ||
