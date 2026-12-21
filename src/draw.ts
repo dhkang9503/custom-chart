@@ -553,9 +553,11 @@ function paintVolumeZones(ctx: Ctx, co: Coords, zones: VolumeZone[]) {
     if (end < 0 || top > co.h) continue
     const color = profiles[zone.source].color
     const height = Math.max(1, end - top)
-    // The strongest, intermediate and remaining shelves use 18%, 12% and 6%.
-    const strength = zone.rank === 1 ? '2e' : zone.rank <= 3 ? '1f' : '0f'
-    ctx.fillStyle = color + strength
+    // Map 4H volume relative to the global maximum to an opacity of 6–18%.
+    const alpha = zone.fourHour
+      ? Math.round(255 * (0.03 + 0.15 * zone.fourHour.strength)).toString(16).padStart(2, '0')
+      : zone.rank === 1 ? '2e' : zone.rank <= 3 ? '1f' : '0f'
+    ctx.fillStyle = color + alpha
     ctx.fillRect(0, top, co.w, height)
     // Keep both edge marks visible even where the two profiles overlap.
     ctx.fillStyle = color + 'bb'

@@ -2,7 +2,7 @@ import { bucket, DAY, HOUR, lowerBound, type Candle } from './model.ts'
 
 export const profiles = {
   screen: { name: '화면 매물대', color: '#bb96ff', rows: 48, limit: 5 },
-  fourHour: { name: '4H 매물대', color: '#70cbff', rows: 96, limit: 3 },
+  fourHour: { name: '4H 매물대', color: '#70cbff', rows: 96, limit: 3, minStrength: 0.2 },
 } as const
 export type Profile = keyof typeof profiles
 export type VolumeZone = {
@@ -12,6 +12,8 @@ export type VolumeZone = {
   volume: number
   rank: number
   poc?: number
+  // Side rank is for the tooltip only. Both sides share one POC and intensity scale.
+  fourHour?: { side: 'above' | 'below' | 'inside'; sideRank: number; strength: number }
 }
 
 // Anchor the longer profile to the last visible candle, including during replay.
@@ -69,9 +71,8 @@ export function volumeRows(bars: Candle[], count: number) {
   }))
 }
 
-export function volumeZones(bars: Candle[], source: Profile): VolumeZone[] {
-  const { rows, limit } = profiles[source]
-  const bins = volumeRows(bars, rows)
+function rankedPeaks(bars: Candle[], source: Profile) {
+  const bins = volumeRows(bars, profiles[source].rows)
   const peaks: number[] = []
   // A flat shelf is a single peak. Avoid filling the chart with adjacent rows.
   for (let i = 0; i < bins.length; i++) {
@@ -84,11 +85,30 @@ export function volumeZones(bars: Candle[], source: Profile): VolumeZone[] {
   const selected: number[] = []
   for (const i of peaks) {
     if (selected.every(j => Math.abs(j - i) >= 3)) selected.push(i)
-    if (selected.length === limit) break
+    if (source === 'screen' && selected.length === profiles.screen.limit) break
   }
   return selected.map((i, index) => {
     const row = bins[i]
     const poc = index === 0 ? Math.round((row.low + row.high) * 5) / 10 : undefined
     return { ...row, source, rank: index + 1, poc }
   })
+}
+
+export function volumeZones(bars: Candle[], source: Profile, price = bars.at(-1)?.c): VolumeZone[] {
+  const peaks = rankedPeaks(bars, source)
+  if (source === 'screen') return peaks
+  if (price === undefined || !Number.isFinite(price) || !peaks.length) return []
+
+  const { limit, minStrength } = profiles.fourHour
+  const count = { above: 0, below: 0, inside: 0 }
+  const zones: VolumeZone[] = []
+  for (const peak of peaks) {
+    const strength = peak.volume / peaks[0].volume
+    if (strength < minStrength) break
+    // An exact touch on either edge counts as inside, without using either quota.
+    const side = price < peak.low ? 'above' : price > peak.high ? 'below' : 'inside'
+    if (count[side] >= (side === 'inside' ? 1 : limit)) continue
+    zones.push({ ...peak, fourHour: { side, sideRank: ++count[side], strength } })
+  }
+  return zones
 }
