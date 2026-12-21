@@ -26,6 +26,8 @@ export type JournalItem = {
   planId?: string
   gateOrderId?: string
   paper?: boolean
+  paperSince?: number
+  paperExit?: 'TP' | 'SL'
   archived?: boolean
   missed?: Missed
   // Gate first observation and final summary are kept apart from editable notes.
@@ -41,7 +43,7 @@ export const emptyBook: Book = { drawings: [], items: [] }
 export const isTrade = (i: JournalItem) => !!i.observed || !!i.closed
 export const isPaperTrade = (i: JournalItem) =>
   i.paper === true && !!i.plan && !i.observed && (!i.closed || i.closed.id === i.id)
-export const startAt = (i: JournalItem) => i.missed?.since || i.missed?.at || i.openedAt || i.closed?.openedAt || i.created
+export const startAt = (i: JournalItem) => i.missed?.since || i.missed?.at || i.openedAt || i.closed?.openedAt || i.paperSince || i.created
 export const planOf = (i: JournalItem, items: JournalItem[]) => items.find((p) => p.id === i.planId) ?? i
 export const sideName = (s: JournalItem['side']) => (s === 'LONG' ? '롱' : '숏')
 export const stages = { entry: '진입', holding: '보유', exit: '종료' }
@@ -250,6 +252,19 @@ export function pendingNotes(base: JournalItem[], local: JournalItem[]) {
   )
 }
 
+// Apply server-owned progress before comparing notes in a three-way merge.
+// Concurrent edits to the same notes still require conflict resolution.
+export function paperProgress(items: JournalItem[], remote: JournalItem[]) {
+  const changed = new Map(remote.filter(i => i.paperSince).map(i => [i.id,i]))
+  return items.map(i => {
+    const v = changed.get(i.id)
+    if (!i.paper || !v || i.paperSince !== v.paperSince || i.closed || !same(i.plan,v.plan)) return i
+    // Keep field order stable for the document's JSON equality comparison.
+    const fields = Object.entries(v).filter(([k]) => ['openedAt','closed','paperExit'].includes(k))
+    return { ...i, ...Object.fromEntries(fields) }
+  })
+}
+
 export function metrics(items: JournalItem[]) {
   const done = items.filter((i) => i.closed)
   const n = done.length
@@ -305,6 +320,9 @@ export function isItem(v: JournalItem) {
       (!v.closed || v.paper || (v.journalStart !== 'include' && v.journalStart !== 'after'))) return false
   if (v.archived !== undefined && typeof v.archived !== 'boolean') return false
   const timestamp = (n: number) => Number.isSafeInteger(n) && n >= 0 && n < 1e14
+  if (v.paperSince !== undefined && (!isPaperTrade(v) || !timestamp(v.paperSince) || v.paperSince <= 0 ||
+    (v.openedAt !== undefined && v.openedAt < v.paperSince) || (v.closed && !v.openedAt))) return false
+  if (v.paperExit !== undefined && (!v.paperSince || !v.closed || !['TP','SL'].includes(v.paperExit))) return false
   const number = (n: unknown) => n == null || Number.isFinite(n)
   if (v.openedAt != null && !timestamp(v.openedAt)) return false
   const h = v.closed,

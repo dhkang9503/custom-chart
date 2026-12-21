@@ -18,6 +18,7 @@ import {
   localView,
   price,
   snap,
+  fibEndpoint,
   bucket,
   SPLIT,
   PAST_END,
@@ -74,6 +75,7 @@ type Props = {
   draft?: Drawing
   selected?: string
   placing: boolean
+  placingPosition: boolean
   onPositionPreview: (d?: Drawing) => void
   locked: boolean
   magnet: Magnet
@@ -231,14 +233,17 @@ export default function Chart(props: Props) {
     return () => el.removeEventListener('wheel', listener)
   }, [])
   function inspect(pos: XY, touch = false, handle?: number) {
-    const result = snap({ x: clamp(pos.x, 0, w), y: clamp(pos.y, 0, h) }, co, data, props.magnet)
+    const position = props.placingPosition ||
+      (handle !== undefined && drawings.some(d => d.id === selected && d.tool === 'position'))
+    const result = snap({ x: clamp(pos.x, 0, w), y: clamp(pos.y, 0, h) }, co, data, props.magnet,
+      position ? drawings : undefined)
     props.onCursor({ side, ...result, touch, handle })
     return result.point
   }
   // Re-evaluate the original position when switching modes. A linked cursor has no raw position.
   useLayoutEffect(() => {
     if (cursor?.raw && w > 1 && h > 1) inspect(co.xy(cursor.raw), cursor.touch, cursor.handle)
-  }, [props.magnet])
+  }, [props.magnet, props.placingPosition])
   function down(event: ReactPointer<HTMLCanvasElement>) {
     if (event.button !== 0 || !data.length) return
     const pos = position(event)
@@ -308,7 +313,9 @@ export default function Chart(props: Props) {
   function edit(g: Gesture, pos: XY) {
     const { d, index } = g.target!
     if (d.tool === 'position') {
-      const next = dragPosition(d,index,co.p(pos.y)-co.p(g.origin.y),co.t(pos.x)-co.t(g.origin.x))
+      const endpoint = index >= 0 && props.magnet === 'weak' ? fibEndpoint(pos,co,drawings) : undefined
+      const dp = endpoint ? endpoint.point.p - d.points[index].p : co.p(pos.y)-co.p(g.origin.y)
+      const next = dragPosition(d,index,dp,co.t(pos.x)-co.t(g.origin.x))
       editRef.current = next
       setEditing(next)
       props.onPositionPreview(next)
