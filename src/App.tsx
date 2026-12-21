@@ -850,6 +850,7 @@ export default function App() {
         band={band && band.owner === active && active?.side===side && !handlePreview ? band : undefined}
         selected={selected}
         placing={placing}
+        placingPosition={tool === 'position' && !picker && !configuring}
         onPositionPreview={setDragged}
         locked={doc.locked || !!replay || (journal && !book.ready)}
         lockedIds={locked.values}
@@ -1456,7 +1457,7 @@ export default function App() {
                       {
                         {
                           off: '터치한 위치에 그대로 표시',
-                          weak: '10px 안에서 시가·고가·저가·종가에 흡착',
+                          weak: '10px 안에서 봉 가격에 흡착 · 포지션은 피보나치 선 오른쪽 끝도 포함',
                           strong: '가까운 봉의 시가·고가·저가·종가에 항상 흡착',
                         }[key]
                       }

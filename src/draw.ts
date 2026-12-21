@@ -14,6 +14,7 @@ import {
   price,
   percent,
   ratios,
+  fibLevels,
   closest,
   type Candle,
   type Drawing,
@@ -122,18 +123,8 @@ function segments(d: Drawing, co: Coords): Segment[] {
       if (!d.extendRight) edges.push([tr,br])
       return edges
     }
-    case 'fib': {
-      const left = Math.min(a.x, b.x)
-      const end = Math.max(a.x, b.x)
-      const right = d.extendRight ? Math.max(end, co.w) : end
-      return ratios.map((r) => {
-        const y = d.flip ? a.y + r * (b.y - a.y) : b.y + r * (a.y - b.y)
-        return [
-          { x: left, y },
-          { x: right, y },
-        ]
-      })
-    }
+    case 'fib':
+      return fibLevels(d, co).map(({left,right,y}) => [{x:left,y}, {x:right,y}])
     case 'line': {
       if (d.extendRight) return [toRight(a, b, co.w)]
       // Preserve the direction of previously saved rays.

@@ -10,6 +10,7 @@ import {
   isPaperTrade,
   journalView,
   pendingNotes,
+  paperProgress,
   same,
   type Book,
   type JournalItem,
@@ -60,6 +61,7 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
   const [view, setView] = useState(start.doc)
   const [status, setStatus] = useState(shared ? '공유 연결 중' : '기기 저장')
   const [epoch, setEpoch] = useState(0)
+  const [paperStatus, setPaperStatus] = useState<{id:string; checkedAt?:number; price?:number; failed?:boolean}[]>()
   const [ready, setReady] = useState(!shared)
   const [conflict, setConflict] = useState(false)
   const latest = useRef(book)
@@ -167,7 +169,7 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
     const cur = latest.current
     const drawings = reconcile(base.current.drawings, cur.drawings, remote.drawings, prefer)
     const local = pendingNotes(base.current.items, cur.items)
-    const items = reconcile(base.current.items, local, remote.items, prefer)
+    const items = reconcile(paperProgress(base.current.items, remote.items), paperProgress(local, remote.items), remote.items, prefer)
     if (!drawings || !items) {
       blocked.current = remote
       setStatus('동시 수정 확인 필요')
@@ -209,6 +211,7 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
       if (!response.ok && response.status !== 409) throw Error()
       const result = await response.json()
       if (!Number.isSafeInteger(result.revision)) throw Error()
+      if (Array.isArray(result.paperStatus)) setPaperStatus(result.paperStatus)
       if (result.items && result.drawings) accept(result)
       else if (send) {
         const map = new Map(base.current.items.map((i) => [i.id, i]))
@@ -305,6 +308,7 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
     setGateStart,
     removePaper,
     shared,
+    paperStatus,
     status,
     ready,
     epoch,

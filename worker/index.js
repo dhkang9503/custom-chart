@@ -1,3 +1,4 @@
+import { runPaper } from './paper.js'
 import { journal } from './journal.js'
 import { exchange, notify, readExchange } from './exchange.js'
 import { ROOM_CAPACITY } from '../src/roomLimits.ts'
@@ -57,8 +58,7 @@ export class DrawingRoom {
     this.env = env
     this.storage = ctx.storage
   }
-  // Consume any alarm left by a previous release without changing the room.
-  async alarm() {}
+  async alarm() { await runPaper(this.storage) }
 
   async fetch(request) {
     const path = new URL(request.url).pathname
@@ -129,7 +129,7 @@ export class DrawingRoom {
         case 'journalRead':
         case 'journalSave':
         case 'journalDeletePaper':
-          return journal(tx, args, reply)
+          return journal(tx, args, reply, !!this.env?.EXCHANGE_ROOM_ID && args.room === this.env.EXCHANGE_ROOM_ID)
         case 'read':
         case 'join':
         case 'create':

@@ -333,10 +333,40 @@ export function coordinates(w: number, h: number, view: View, scale: Scale, step
 export type Coords = ReturnType<typeof coordinates>
 const weakRadius = 10
 
-export function snap(pos: XY, coords: Coords, data: Candle[], mode: Magnet) {
+// Shared by the renderer and the position tool. Use the actual displayed
+// endpoint (including bucketed wicks), not the order of the two clicks.
+export function fibLevels(d: Drawing, co: Coords) {
+  const [p,q] = d.flip ? [d.points[1],d.points[0]] : d.points
+  const a = co.xy(p), b = co.xy(q)
+  const left = Math.min(a.x,b.x)
+  const right = Math.max(a.x,b.x,d.extendRight ? co.w : -Infinity)
+  return ratios.map(r => {
+    const level = q.p + r * (p.p - q.p)
+    return { left, right, y: co.y(level), level }
+  })
+}
+
+export function fibEndpoint(pos: XY, co: Coords, visible: Drawing[]) {
+  let nearest = weakRadius
+  let point: Point | undefined
+  for (const d of visible) {
+    if (d.tool !== 'fib' || d.points.length !== 2) continue
+    for (const { left,right,y,level } of fibLevels(d,co)) {
+      if (left > co.w || right < 0 || right > co.w || y < 0 || y > co.h) continue
+      const dist = Math.hypot(pos.x-right,pos.y-y)
+      if (dist > nearest) continue
+      nearest = dist
+      // This is not an OHLC wick. Do not re-bucket its time when zooming.
+      point = { t: Math.round(co.t(right)), p: Math.round(level*10)/10 }
+    }
+  }
+  return point && { point, dist: nearest }
+}
+
+export function snap(pos: XY, coords: Coords, data: Candle[], mode: Magnet, positionTargets?: Drawing[]) {
   const raw = { t: Math.round(coords.t(pos.x)), p: coords.p(pos.y) }
   const free = { point: raw, snapped: false, raw }
-  if (mode === 'off' || !data.length) return free
+  if (mode === 'off' || (!data.length && mode === 'strong')) return free
 
   // On a dense chart the closest wick can belong to a neighbouring candle.
   const candidates =
@@ -362,6 +392,10 @@ export function snap(pos: XY, coords: Coords, data: Candle[], mode: Magnet) {
         nearest = dist
       }
     }
+  }
+  if (mode === 'weak' && positionTargets) {
+    const fib = fibEndpoint(pos, coords, positionTargets)
+    if (fib && fib.dist <= nearest) return { point: fib.point, snapped: true, raw }
   }
   if (!best || (mode === 'weak' && nearest > weakRadius)) return free
   return { point: best, snapped: true, raw }
