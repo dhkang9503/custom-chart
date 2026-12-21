@@ -1,5 +1,5 @@
 import { PositionTags } from './PositionTags.tsx'
-import { dragPosition, tick, positionShapes } from './position.ts'
+import { dragPosition, positionShapes, previewPosition } from './position.ts'
 import { TradeOverlay, type Guides } from './TradeOverlay.tsx'
 import { PositionRisk } from './PositionRisk.tsx'
 import { orderName, orderPrice, orderTint, quantityText, type Overlay } from './gateLayers.ts'
@@ -74,7 +74,6 @@ type Props = {
   draft?: Drawing
   selected?: string
   placing: boolean
-  placingPosition: boolean
   onPositionPreview: (d?: Drawing) => void
   locked: boolean
   magnet: Magnet
@@ -169,8 +168,10 @@ export default function Chart(props: Props) {
 
   const active = editing ? drawings.map((d) => (d.id === editing.id ? editing : d)) : drawings.slice()
   if (draft) {
-    const point = cursor && (draft.tool === 'position' ? {...cursor.point, p:tick(cursor.point.p)} : cursor.point)
-    active.push({ ...draft, points: point ? [...draft.points, point] : draft.points })
+    const point = cursor?.point
+    active.push(!point ? draft : draft.tool === 'position'
+      ? previewPosition(draft, point)
+      : { ...draft, points: [...draft.points, point] })
   }
   const shapes = positionShapes(active, co, draft?.id ?? selected)
   useLayoutEffect(() => {
@@ -262,7 +263,7 @@ export default function Chart(props: Props) {
       return
     }
     const current = cursor?.touch && touch ? co.xy(cursor.point) : undefined
-    if (!props.placingPosition && current && current.x >= 0 && current.x <= w && current.y >= 0 && current.y <= h) {
+    if (current && current.x >= 0 && current.x <= w && current.y >= 0 && current.y <= h) {
       gesture.current = {
         ...common,
         mode: 'inspect',
@@ -273,15 +274,17 @@ export default function Chart(props: Props) {
       return
     }
     if (props.placing) {
-      gesture.current = { ...common, mode: touch && !props.placingPosition ? 'inspect' : 'draw', cursorStart: pos }
+      gesture.current = { ...common, mode: touch ? 'inspect' : 'draw', cursorStart: pos }
       inspect(pos, touch)
       return
     }
     const editable = drawings.filter(d => !props.lockedIds.includes(d.id))
     const target = hit(editable, co, pos, selected, boxTags.current.filter(t => !props.lockedIds.includes(t.id)), shapes)
     if (target && !props.locked && target.d.id === selected) {
-      if (touch && target.index >= 0 && target.d.tool !== 'position') {
-        const point = target.d.points[target.index]
+      if (touch && target.index >= 0) {
+        const anchor = target.d.points[target.index]
+        // A price line is editable along its whole length, even if the anchor is off screen.
+        const point = target.d.tool === 'position' ? { t: co.t(pos.x), p: anchor.p } : anchor
         gesture.current = { ...common, mode: 'inspect', cursorStart: co.xy(point), handle: target.index }
         const raw = { t: co.t(co.xy(point).x), p: point.p }
         props.onCursor({ side, point, raw, snapped: !!point.snapped, touch, handle: target.index })
