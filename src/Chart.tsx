@@ -142,9 +142,12 @@ export default function Chart(props: Props) {
   const last = bars.at(-1)
   const cutoff = last ? Math.min(last.t + step, props.replay ?? Date.now(), side === 0 ? PAST_END : Infinity) : 0
   const fourHourEnd = bucket(cutoff, 4 * HOUR)
-  const majorZones = useMemo(() => props.profileHours && fourHourEnd
-    ? volumeZones(fourHourBars(props.profileHours, fourHourEnd), 'fourHour') : [],
+  const closedFourHours = useMemo(() => props.profileHours && fourHourEnd
+    ? fourHourBars(props.profileHours, fourHourEnd) : [],
     [props.profileHours, fourHourEnd])
+  // Use the chart's price line, including when reviewing a historical trade.
+  const majorZones = useMemo(() => closedFourHours.length && last
+    ? volumeZones(closedFourHours, 'fourHour', last.c) : [], [closedFourHours, last?.c])
   const zones = [...majorZones, ...screenZones]
   const marker = side === 0 ? '#8ba9ff' : '#36cead'
   const start = side === 0 ? START : SPLIT,
