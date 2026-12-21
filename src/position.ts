@@ -1,11 +1,13 @@
 import { clamp, type Coords, type Drawing, type Point, type XY } from './model.ts'
-import { direction, type Levels, type RiskPlan } from './risk.ts'
+import { direction, sizeAtStop, sizePlan, type Levels, type RiskPlan } from './risk.ts'
 
 // Store the resolved USDT limit. A balance update or a different device must
 // not silently resize a drawing. The reference balance never goes on the wire.
 export type PositionSettings = Omit<RiskPlan, keyof Levels> & { percent?: number }
-export const priceKeys = ['entry', 'target', 'stop'] as const
-export const positionLabels = ['진입가', '익절가', '손절가'] as const
+export const priceKeys = ['entry', 'stop', 'target'] as const
+export const positionLabels = ['진입가', '손절가', '익절가'] as const
+// Completed drawings keep the original wire format on every device.
+const storedKeys = ['entry', 'target', 'stop'] as const
 export const tick = (p: number) => Number(p.toFixed(1))
 export const baseRisk: PositionSettings = {
   leverage: 10,
@@ -32,7 +34,7 @@ export function withPlan(d: Drawing, plan: RiskPlan, percent?: number): Drawing 
   return {
     ...d,
     risk: settingsOf(plan, percent),
-    points: d.points.map((p, i) => ({ ...p, p: plan[priceKeys[i]] })),
+    points: d.points.map((p, i) => ({ ...p, p: plan[storedKeys[i]] })),
   }
 }
 
@@ -62,21 +64,42 @@ export function validPosition(d: Drawing) {
   )
 }
 
+// Draft points follow the click order. At the third point, store the full
+// target point (including its timestamp and magnet) ahead of the stop.
+export function addPositionPoint(points: Point[], point: Point) {
+  const next = { ...point, p: tick(point.p) }
+  return points.length === 2 ? [points[0], next, points[1]] : [...points, next]
+}
+
+export function positionLevelIndex(d: Drawing, index: number) {
+  return d.points.length === 2 && index === 1 ? 2 : index
+}
+
+export function positionResult(d: Drawing): ReturnType<typeof sizeAtStop> | ReturnType<typeof sizePlan> {
+  if (d.points.length === 2) {
+    const [entry, stop] = d.points
+    return sizeAtStop({ ...(d.risk ?? baseRisk), entry: entry.p, stop: stop.p })
+  }
+  return sizePlan(positionPlan(d))
+}
+
 export function positionStepError(points: Point[]) {
-  const [entry, target, stop] = points.map((p) => p.p)
+  const entry = points[0]?.p
+  const stop = points.length === 2 ? points[1].p : points[2]?.p
+  const target = points[1]?.p
   if (points.some((p) => !Number.isFinite(p.p) || p.p <= 0 || p.p >= 1e9))
     return '유효한 가격을 선택해 주세요.'
-  if (entry === target) return '익절가는 진입가와 다르게 찍어 주세요.'
+  if (points.length >= 2 && entry === stop) return '손절가는 진입가와 다르게 찍어 주세요.'
   if (points.length === 3 && !direction({ entry, target, stop }))
-    return target > entry
-      ? '롱 손절가는 진입가 아래에 찍어 주세요.'
-      : '숏 손절가는 진입가 위에 찍어 주세요.'
+    return stop < entry
+      ? '롱 익절가는 진입가 위에 찍어 주세요.'
+      : '숏 익절가는 진입가 아래에 찍어 주세요.'
 }
 
 // A touch crosshair remains on the last confirmed price. Do not render
 // a second level until the next price is a valid preview.
 export function previewPosition(d: Drawing, point: Point): Drawing {
-  const points = [...d.points, { ...point, p: tick(point.p) }]
+  const points = addPositionPoint(d.points, point)
   return positionStepError(points) ? d : { ...d, points }
 }
 

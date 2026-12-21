@@ -1,4 +1,4 @@
-import { positionHit, positionShapes, type PositionShapes } from './position.ts'
+import { positionHit, positionLevelIndex, positionShapes, type PositionShapes } from './position.ts'
 import { groupOrders, orderName, orderTint, quantityText, protective, type Overlay, type OrderGroup } from './gateLayers.ts'
 import { type Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
@@ -188,7 +188,7 @@ function paintPosition(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, fill
   const { left, right, ys } = shape
   const x = Math.max(0, left), end = Math.min(right, co.w)
   ys.forEach((y,i) => {
-    const tint = [accent,up,down][i]
+    const tint = [accent, up, down][positionLevelIndex(d, i)]
     if (fill) {
       if (i) {
         ctx.fillStyle = tint + (selected ? '33' : '21')

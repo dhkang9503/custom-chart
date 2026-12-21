@@ -109,7 +109,7 @@ import { useJournal } from './useJournal.ts'
 import { JournalPanel, JournalBar, useJournalPage, type Replay } from './JournalPanel.tsx'
 import { PositionEditor, type PlanNotes } from './PositionEditor.tsx'
 import { newPositionRisk, rememberPreferences, type Preferences } from './positionDefaults.ts'
-import { dragPosition, positionPlan, positionStepError, positionLabels, settingsOf, tick, validPosition } from './position.ts'
+import { addPositionPoint, dragPosition, positionPlan, positionStepError, positionLabels, settingsOf, validPosition } from './position.ts'
 import { PositionSummary } from './PositionTags.tsx'
 import { journalView, phaseTime, type JournalItem } from './journal.ts'
 import { replayBars } from './replay.ts'
@@ -674,9 +674,9 @@ export default function App() {
     }
     const d: Drawing = draft ?? { id: crypto.randomUUID(), side, tool, points: [],
       ...(tool === 'box' ? { extendRight: true } : {}) }
+    const points = tool === 'position' ? addPositionPoint(d.points, point) : [...d.points, point]
     if (tool === 'position') {
-      point = {...point,p:tick(point.p)}
-      const error = positionStepError([...d.points,point])
+      const error = positionStepError(points)
       if (error) return notify(error)
       if (!d.risk) {
         const { risk, notice } = newPositionRisk(exchange.data?.account)
@@ -684,7 +684,7 @@ export default function App() {
         d.risk = risk
       } else setMessage('')
     }
-    const next = { ...d, points: [...d.points, point] }
+    const next = { ...d, points }
     if (next.points.length === pointCount[tool]) {
       if (drawings.length >= 500) return notify('작도는 최대 500개까지 저장할 수 있어요.')
       // Only snap the time of the left edge. Freehand zone prices stay exact.
@@ -1070,6 +1070,7 @@ export default function App() {
           <RefreshCw />
         </button>
       )}
+      {draft?.tool === 'position' && draft.points.length === 2 && <PositionSummary drawing={draft} />}
       {active?.tool==='position' && !doc.locked && !replay &&
         <PositionSummary drawing={handlePreview ?? (dragged?.id === active.id ? dragged : active)} />}
       <footer>
@@ -1124,7 +1125,7 @@ export default function App() {
                 : setup
                   ? markerNames[expected] + ' · ' + anchorNames[setup.points[expected].length] + '점'
                   : tool==='position' ? (draft?.points.length === 2
-                    ? draft.points[1].p > draft.points[0].p ? '롱 · ' : '숏 · '
+                    ? draft.points[1].p < draft.points[0].p ? '롱 · ' : '숏 · '
                     : '포지션 · ') + positionLabels[draft?.points.length ?? 0] +
                     ' (' + ((draft?.points.length ?? 0)+1) + '/3)'
                   : tools[tool][1] + ' · ' + 'ABC'[draft?.points.length ?? 0] + '점'}

@@ -104,10 +104,10 @@
   color: #ffc179;
 }
 .pos-prices label:nth-child(2) {
-  color: #56dfbd;
+  color: #ff8a9d;
 }
 .pos-prices label:last-child {
-  color: #ff8a9d;
+  color: #56dfbd;
 }
 .pos-notes label + label {
   margin-top: 9px;
@@ -238,7 +238,7 @@
   .pos-summary > b {
     display: none;
   }
-  .pos-summary span:nth-child(2) {
+  .pos-summary .pos-ratio {
     grid-column: 1/-1;
     text-align: center;
   }
