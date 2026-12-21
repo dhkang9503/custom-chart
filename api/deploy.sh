@@ -46,14 +46,20 @@ select_release "$release"
 systemctl --user enable chart-api.service
 systemctl --user restart chart-api.service
 for _ in {1..40}; do
+  pid="$(systemctl --user show chart-api.service -p MainPID --value)"
   if systemctl --user is-active --quiet chart-api.service && \
+     [[ "$(readlink -f "/proc/$pid/cwd")" == "$release" ]] && \
      curl --fail --silent --max-time 2 http://127.0.0.1:8789/readyz | \
        .venv/bin/python -c 'import json, sys
 body = sys.stdin.buffer.read()
 if not body:
     sys.exit(1)
 status = json.loads(body)
-sys.exit(0 if status.get("ready") is True and (status.get("readOnly") is True or status.get("tradeGuarded") is True) else 1)'; then
+if status.get("deskVersion") != 1 or str(status.get("pid")) != sys.argv[1]:
+    sys.exit(1)
+if status.get("ready") is not True or not (status.get("readOnly") is True or status.get("tradeGuarded") is True):
+    sys.exit(1)
+print("Position ticket service verified. Quote present:", status.get("quote") is True)' "$pid"; then
     trap - ERR
     rm -f "$release/.readiness"
     echo "Gate sync ready. Running API route restrictions verified."

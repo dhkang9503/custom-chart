@@ -236,3 +236,23 @@ class TestTickets(unittest.IsolatedAsyncioTestCase):
             data = await (await client.get(path, headers=headers)).json()
             self.assertTrue(data['orderSetup']['paired'] and data['orderEnabled'])
             self.assertNotIn(PASS, json.dumps(data))
+
+    async def test_deployed_read_only_desk_has_quote_and_setup_flags(self):
+        cfg = dict(CONFIG, GATE_ORDER_PASSWORD='')
+        self.snap.update(gatePrice=45400, gateMode='CROSS', gateLeverage=10)
+        service = Service(self.ledger, cfg['PROXY_SECRET'], 'https://local.invalid',
+                          order_config(cfg), setup_status(cfg))
+        service.healthy = True
+        async with TestClient(TestServer(application(service))) as client:
+            ready = await (await client.get('/readyz')).json()
+            self.assertTrue(ready['quote'] and ready['readOnly'] and ready['pid'])
+            stamp, nonce = str(int(time.time())), secrets.token_hex(16)
+            path = '/v1/desk?symbol=BTCUSDT'
+            headers = {'X-Chart-Time': stamp, 'X-Chart-Nonce': nonce,
+                       'X-Chart-Signature': signature('p'*32, stamp, nonce, 'GET', path),
+                       'X-Chart-Proof': signature('t'*32, stamp, nonce, 'GET', path)}
+            data = await (await client.get(path, headers=headers)).json()
+            self.assertEqual(data['gatePrice'], 45400)
+            self.assertTrue(data['orderSetup']['paired'])
+            self.assertFalse(data['orderSetup']['password'] or data['orderEnabled'])
+            self.assertEqual((await client.post('/v1/ticket')).status, 404)

@@ -20,7 +20,7 @@ from ledger import Ledger
 from tickets import Tickets, Blocked
 
 EVENTS = "/api/exchange/events"
-RESOURCES = ("health", "account", "positions", "orders", "fills", "history", "snapshot")
+RESOURCES = ("desk", "health", "account", "positions", "orders", "fills", "history", "snapshot")
 
 
 def failure_code(error):
@@ -238,7 +238,12 @@ class Service:
             guarded = bool(self.tickets.client and len(writes) == 1 and writes[0].method == "POST"
                            and writes[0].resource.canonical == "/v1/ticket" and writes[0].handler == self.trade)
             ready = fresh and (read_only or guarded)
-            return reply({"ready": ready, "readOnly": read_only, **({"tradeGuarded": True} if guarded else {})},
+            # A different listener, including an old read-only process, must not
+            # be able to satisfy the rollout check for this service.
+            version = {}
+            if self.setup and fresh:
+                version = {"deskVersion": 1, "pid": os.getpid(), "quote": bool(snap.get("gatePrice"))}
+            return reply({"ready": ready, "readOnly": read_only, **version, **({"tradeGuarded": True} if guarded else {})},
                          200 if ready else 503)
         if not self.authenticated(req):
             return reply({"error": "denied"}, 403)
@@ -253,7 +258,7 @@ class Service:
             return reply(info)
         if not fresh:
             return reply({**info, "error": "stale"}, 503)
-        if name == "snapshot":
+        if name in ("snapshot", "desk"):
             if self.setup:
                 key, enabled, password = self.setup
                 stamp, nonce = (req.headers["X-Chart-" + k] for k in ("Time", "Nonce"))

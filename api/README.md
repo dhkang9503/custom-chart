@@ -82,6 +82,7 @@ Cloudflare Workers 런타임 시크릿으로 아래 값을 설정합니다. 빌�
 | fills | 최근 체결 최대 500건. 식별자는 문자열, 수수료는 거래소 원본 부호 |
 | history | 종료 내역 최대 500건. 손익, 수수료, 펀딩, 진입·종료 가격 |
 | health | 마지막 동기화 시각, fresh, streaming, eventsPending |
+| desk | 포지션 주문용 snapshot과 Gate 시세, 배율, 주문 설정, 주문 상태. 이전 버전은 조회 전용으로 표시 |
 | snapshot | account, position 또는 null, orders, fills 100건, history 20건. Worker에서 events 30건 추가 |
 
 서명은 `X-Chart-Time`(Unix 초), `X-Chart-Nonce`(32자리 hex), `X-Chart-Signature`(HMAC-SHA256 hex)를 사용합니다. 서명 입력은 시각, nonce, HTTP 메서드, 쿼리를 포함한 경로, 원문 본문을 개행 문자로 연결한 UTF-8 바이트입니다. GET의 본문은 빈 문자열입니다. POST 이벤트는 최대 32건이고 응답의 accepted가 일치해야 전송 완료로 기록합니다. 이벤트 종류는 ORDER_CREATED, ORDER_CANCELLED, PARTIALLY_FILLED, FILLED, POSITION_UPDATED, POSITION_CLOSED입니다.

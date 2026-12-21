@@ -90,7 +90,7 @@ export function GateTicket({
             ? ticketErrors.position
             : data.orders.some((o) => o.id !== old?.orderId)
               ? ticketErrors.existing
-              : old && old.plan.entry > old.plan.stop !== plan.entry > plan.stop
+              : old && (old.plan.entry > old.plan.stop) !== (plan.entry > plan.stop)
                 ? '주문 방향은 변경할 수 없어요.'
                 : data.gateLeverage !== plan.leverage
                   ? ticketErrors.leverage
@@ -296,6 +296,7 @@ export function GateTicket({
             <strong>
               <LockKeyhole /> {data ? '조회 전용 · 실주문 잠김' : '계좌 미연결 · 실주문 잠김'}
             </strong>
+            {data?.setupPending && <div>{data.setupPending} 갱신 대기 중 · 계좌 조회만 가능해요.</div>}
             {setup && (
               <>
                 <div>

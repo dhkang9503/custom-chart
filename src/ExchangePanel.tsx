@@ -56,7 +56,9 @@ export function useExchange(enabled: boolean) {
       const timeout = window.setTimeout(() => controller.abort(), 8000)
       let delay = 10000
       try {
-        const res = await fetch('/api/exchange/snapshot', {
+        // Rollouts can update static assets, the room and the Gate API at
+        // different times. A legacy response is usable for reads only.
+        const read = (path: 'desk' | 'snapshot') => fetch('/api/exchange/' + path, {
           method: 'POST',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
@@ -64,7 +66,14 @@ export function useExchange(enabled: boolean) {
           signal: controller.signal,
           redirect: 'error',
         })
-        const data = await res.json()
+        let res = await read('desk')
+        let data = await res.json()
+        if (res.status === 404 || res.status === 403 ||
+            data?.reason === 'api_http_404' || data?.reason === 'missing_order_setup') {
+          const issue = data?.reason ? 'Gate API' : 'Worker'
+          res = await read('snapshot')
+          data = { ...(await res.json()), orderEnabled: false, setupPending: issue }
+        }
         if (!active || controller !== request) return
         if (res.status === 403 || data?.error === 'disabled') {
           setState({ status: 'off', issue: res.status === 403 ? 'denied' : 'disabled' })
@@ -176,6 +185,7 @@ function ExchangePanel({ view, ranged, manage }: { view: ExchangeView; ranged: b
           {usd(account.orderMargin)}
         </small>
       </div>
+      {data.setupPending && <small>포지션 주문 설정 · {data.setupPending} 갱신 대기 중</small>}
       {data.orderSetup && <details className="ex-list">
         <summary>포지션 주문 설정 · {data.orderEnabled ? '확인 후 주문' : '조회 전용'}</summary>
         <small>EC2 서명 {data.orderSetup.server ? '설정됨' : '미설정'} · Worker 서명 {data.orderSetup.worker ? '설정됨' : '미설정'}
