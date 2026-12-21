@@ -477,7 +477,8 @@ export default function Chart(props: Props) {
           }}
         />
         <PositionTags shapes={shapes} drawings={active} co={co} selected={draft?.id ?? selected} hideAmounts={props.hideAmounts} />
-        {props.guides && <TradeOverlay guides={props.guides} co={co} bars={bars} step={step} />}
+        {props.guides && <TradeOverlay guides={props.guides}
+          positionLabels={props.guides.positionId ? shapes.get(props.guides.positionId)?.labels : undefined} co={co} bars={bars} step={step} />}
         {!!zones.length && cursor?.raw && !props.placing && !editing && cursor.handle === undefined &&
           <VolumeTooltip zones={zones} point={cursor.raw} co={co} />}
         {!!orders.length && props.exchange && (

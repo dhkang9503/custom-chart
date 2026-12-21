@@ -10,6 +10,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react'
+import { MissedAnalysis, MissedSummary } from './MissedReview.tsx'
 import { PositionRisk } from './PositionRisk.tsx'
 import { exitReview } from './positionReview.ts'
 import {
@@ -28,7 +29,7 @@ import {
   type JournalItem,
   type Stage,
 } from './journal.ts'
-import { money, price, type Drawing } from './model.ts'
+import { DAY, money, price, type Drawing } from './model.ts'
 import { useLocalList } from './preferences.ts'
 import { sizePlan, projectedPnl, type RiskPlan } from './risk.ts'
 import type { ExchangeSnapshot } from './exchange.ts'
@@ -41,7 +42,11 @@ type JournalLayer = keyof typeof layerNames
 type Page = keyof typeof pages
 const keys = <T extends object>(obj: T) => Object.keys(obj) as (keyof T)[]
 const tone = (n: number) => (n >= 0 ? 'green' : 'red')
+const stageList = (i: JournalItem): Stage[] => i.missed ? ['entry','exit','holding'] : keys(stages)
+const stageName = (i: JournalItem, stage: Stage) =>
+  i.missed ? (stage==='entry' ? '계획' : stage==='holding' ? '이후' : i.missed.kind==='폐기'?'폐기':'취소') : stages[stage]
 const canReview = (i: JournalItem, stage: Stage) =>
+  i.missed ? (stage!=='entry' || !!i.missed.since) :
   stage === 'exit'
     ? !!i.closed
     : i.closed
@@ -54,7 +59,7 @@ const caption = (i: JournalItem, items: JournalItem[]) =>
   planOf(i, items).title ||
   sideName(i.side) +
     ' · ' +
-    (i.paper ? '모의매매' : i.closed ? '종료 거래' : i.observed ? 'Gate 포지션' : '매매 계획')
+    (i.missed ? i.missed.kind+' 시나리오' : i.paper ? '모의매매' : i.closed ? '종료 거래' : i.observed ? 'Gate 포지션' : '매매 계획')
 
 export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
   const [page, setPage] = useState<Page>('plan')
@@ -62,6 +67,7 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
   const [phase, setPhase] = useState<Stage>()
   const [filter, filterBy] = useState('')
   const [paper, simulate] = useState(false)
+  const [missed, viewMissed] = useState(false)
   const hidden = useLocalList<JournalLayer>('journal')
   const layers = {
     drawings: !hidden.has('drawings'),
@@ -72,7 +78,7 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
   const [includeExecutionBar, setIncludeExecutionBar] = useState(true)
   const [holdAt, setHold] = useState(0)
   const [overlay, setOverlay] = useState<boolean>()
-  const items = [...j.items].sort((a, b) => (b.closed?.at ?? b.created) - (a.closed?.at ?? a.created))
+  const items = [...j.items].sort((a, b) => (b.missed?.at ?? b.closed?.at ?? b.created) - (a.missed?.at ?? a.closed?.at ?? a.created))
   const current = gate && currentRecord(items, gate)
   const item = items.find((i) => i.id === id)
   // A paper trade can also disappear after deletion on a different device.
@@ -102,7 +108,7 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
     live()
   }
   function markers(visible: Drawing[], editingPosition: boolean): Guides | undefined {
-    if (!item || !source || (!phase && isTrade(item))) return
+    if (!item || !source || (!phase && (isTrade(item) || item.missed))) return
     const plan = source.plan
     if (!phase && plan && !item.paper && layers.drawings && (editingPosition || visible.some(d =>
       d.tool === 'position' && d.points[0].p === plan.entry &&
@@ -129,7 +135,8 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
         entry: item.paper || !isTrade(item) || layers.fills ? (entry ?? undefined) : undefined,
         ...(layers.prices && (result?.levels ?? { stop: o?.stop ?? plan?.stop, target: o?.target ?? plan?.target })),
       },
-      labels: result?.labels,
+      labels: item.missed ? {entry:'계획 진입',stop:'손절',target:'익절'} : result?.labels,
+      positionId: item.missed ? item.snapshot?.find(d=>d.tool==='position')?.id : undefined,
       points,
     }
   }
@@ -144,6 +151,8 @@ export function useJournalPage(j: Journal, gate?: ExchangeSnapshot) {
     filterBy,
     paper,
     simulate,
+    missed,
+    viewMissed,
     phase,
     setPhase,
     live,
@@ -176,16 +185,16 @@ export function JournalBar({ state, go, now, children }: {
     <div className="j-time">
       {item && (
         <>
-          {keys(stages).map((s) => (
+          {stageList(item).map((s) => (
             <button
               key={s}
               aria-pressed={phase === s}
               disabled={!canReview(item, s)}
               onClick={() => go(item, s, selectedTime(s))}
             >
-              {stages[s]}
+              {stageName(item,s)}
               <small>
-                {s === 'exit' && !item.closed ? '' : localStamp(selectedTime(s) ?? phaseTime(item, s)).slice(-5)}
+                {(item.missed ? !canReview(item,s) : s === 'exit' && !item.closed) ? '' : localStamp(selectedTime(s) ?? phaseTime(item, s)).slice(-5)}
               </small>
             </button>
           ))}
@@ -237,19 +246,22 @@ type Props = {
   close: () => void
   wide: boolean
   ratio?: number
+  editMissed: (item:JournalItem)=>void
   drawPosition: (plan?: RiskPlan) => void
 }
-export function JournalPanel({ journal: j, state: s, gate, go, close, wide, ratio, drawPosition }: Props) {
+export function JournalPanel({ journal: j, state: s, gate, go, close, wide, ratio, drawPosition, editMissed }: Props) {
   const { items, current, item, page, show } = s
-  const plans = items.filter((i) => !isTrade(i) && !items.some((t) => t.planId === i.id))
+  const plans = items.filter((i) => !i.missed && !isTrade(i) && !items.some((t) => t.planId === i.id))
+  const missedItems = items.filter(i=>i.missed)
   const completed = items.filter((i) => i.closed && !!i.paper === s.paper)
   const live = items.filter((i) => !i.closed && i.observed)
   const activeFilter = completed.some((i) => tagsOf(i, items).includes(s.filter)) ? s.filter : ''
   const [archived, archive] = useState(false)
   const choose = (i: JournalItem) => {
-    show(i.closed ? 'review' : 'plan', i)
-    if (i.closed) {
-      s.simulate(!!i.paper)
+    show(i.closed || i.missed ? 'review' : 'plan', i)
+    if (i.closed || i.missed) {
+      s.viewMissed(!!i.missed)
+      if (!i.missed) s.simulate(!!i.paper)
       go(i, 'exit')
     }
   }
@@ -258,8 +270,8 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
       <span>
         <strong>{caption(i, items)}</strong>
         <small>
-          {localStamp(i.closed?.at ?? i.created)} · {sideName(i.side)} ·{' '}
-          {i.paper
+          {localStamp(i.missed?.at ?? i.closed?.at ?? i.created)} · {sideName(i.side)} ·{' '}
+          {i.missed ? i.missed.kind : i.paper
             ? '모의'
             : i.closed
               ? 'Gate'
@@ -270,7 +282,9 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
                   : '계획'}
         </small>
       </span>
-      {i.closed ? (
+      {i.missed && i.plan ? (
+        <b className="j-amber">{fmt(i.plan.entry)}</b>
+      ) : i.closed ? (
         <b className={tone(i.closed.pnl)}>{amount(i.closed.pnl)}</b>
       ) : i === current && gate?.position ? (
         <b className={tone(gate.position.unrealizedPnl)}>{amount(gate.position.unrealizedPnl)}</b>
@@ -307,7 +321,7 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
             key={p}
             aria-pressed={page === p}
             onClick={() =>
-              show(p, p !== 'stats' && item && (p === 'plan' || isTrade(item)) ? item : undefined)
+              show(p, p !== 'stats' && item && !item.missed && (p === 'plan' || isTrade(item)) ? item : undefined)
             }
           >
             {pages[p]}
@@ -318,7 +332,7 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
         {!j.ready ? (
           <p className="j-hint">{j.status}</p>
         ) : item ? (
-          <Detail key={item.id} {...{ item, j, s, gate, go, plans, drawPosition }} />
+          <Detail key={item.id} {...{ item, j, s, gate, go, plans, drawPosition, editMissed }} />
         ) : page === 'plan' ? (
           <>
             <JournalGroup title="현재 포지션" action={<small>Gate · 조회 전용</small>}>
@@ -353,7 +367,7 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
               <JournalGroup
                 title="최근 종료"
                 action={
-                  <button className="j-link" onClick={() => show('review')}>
+                  <button className="j-link" onClick={() => {s.viewMissed(false); show('review')}}>
                     전체 보기
                   </button>
                 }
@@ -364,11 +378,26 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
           </>
         ) : (
           <>
+            <div className="j-chips j-scopes">
+              {['Gate 실거래','모의매매','미체결·폐기'].map((label,k)=>(
+                <button key={label} aria-pressed={s.missed ? k===2 : k===Number(s.paper)}
+                  onClick={()=>{s.viewMissed(k===2); if(k!==2)s.simulate(k===1);s.filterBy('')}}>{label}</button>
+              ))}
+            </div>
+            {s.missed ? <>
+              <JournalGroup title={`미체결·폐기 ${missedItems.length}건`} action={<small>거래 통계 제외</small>}>
+                {page==='stats' && <MissedSummary items={missedItems}/>}
+                {missedItems.map(row)}
+                {!missedItems.length && <p className="j-hint">차트에서 포지션을 선택하고 하단의 ‘복기’를 누르세요. 저장한 매매 계획에서도 기록할 수 있어요.</p>}
+              </JournalGroup>
+              <button className="j-primary" onClick={()=>drawPosition()}><ChartNoAxesCombined/>포지션 작도</button>
+            </> : <>
             <Stats items={completed} all={items} state={s} importIssue={j.importIssue} />
             <JournalGroup title={(activeFilter || '전체') + ' 종료 내역'}>
               {completed.filter((i) => !activeFilter || tagsOf(i, items).includes(activeFilter)).map(row)}
               {!completed.length && <div className="j-hint">종료된 거래가 없어요.</div>}
             </JournalGroup>
+            </>}
           </>
         )}
       </div>
@@ -398,20 +427,6 @@ function Stats({
   return (
     <>
       <JournalGroup title={`종료 거래 ${summary.n}건`} action={<small>수수료·펀딩 반영</small>}>
-        <div className="j-chips">
-          {[false, true].map((v) => (
-            <button
-              key={String(v)}
-              aria-pressed={v === s.paper}
-              onClick={() => {
-                s.simulate(v)
-                s.filterBy('')
-              }}
-            >
-              {v ? '모의매매' : 'Gate 실거래'}
-            </button>
-          ))}
-        </div>
         {importIssue && !s.paper && <small>전체 내역 조회 지연 · 저장된 거래와 최근 동기화 내역 기준</small>}
 
         <div className="j-chips">
@@ -486,6 +501,7 @@ type DetailProps = {
   go: Replay
   plans: JournalItem[]
   drawPosition: Props['drawPosition']
+  editMissed: Props['editMissed']
 }
 function PaperDelete({ item, j, cancel }: { item: JournalItem; j: Journal; cancel: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -518,7 +534,7 @@ function PaperDelete({ item, j, cancel }: { item: JournalItem; j: Journal; cance
     </dialog>
   )
 }
-function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
+function Detail({ j, s, gate, item: i, go, plans, drawPosition, editMissed }: DetailProps) {
   const source = planOf(i, s.items)
   const plan = source.plan
   const r = plan && sizePlan(plan)
@@ -544,7 +560,8 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
     go(other, 'exit')
   }
   const start = startAt(i)
-  const end = h?.at ?? Date.now()
+  const sliderStart = i.missed?.at ?? start
+  const end = i.missed ? Math.min(Date.now(),i.missed.at+DAY) : h?.at ?? Date.now()
   const fields = (
     key: 'thesis' | 'invalidation' | 'memo' | 'lesson' | 'review',
     label: string,
@@ -580,8 +597,9 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
           목록
         </button>
         <small>
-          {i.paper ? '모의' : isTrade(i) ? 'Gate' : '계획'} · {localStamp(start)} KST
+          {i.missed?.kind ?? (i.paper ? '모의' : isTrade(i) ? 'Gate' : '계획')} · {localStamp(i.missed?.at ?? start)} KST
         </small>
+        {i.missed && <button className="j-link" onClick={()=>editMissed(i)}>기록 수정</button>}
         {isPaperTrade(i) && (
           <button className="j-link j-delete" aria-label="모의매매 삭제" disabled={j.conflict}
             onClick={() => confirmDelete(i)}><Trash2 />삭제</button>
@@ -599,6 +617,10 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
             onChange={(e) => save({ title: e.target.value })}
           />
         </div>
+        {i.missed && <div className="j-hint">
+          <small>{i.period} · {i.missed.since ? localStamp(i.missed.since)+' → ' : ''}{localStamp(i.missed.at)} KST</small>
+          {i.missed.reason || '기록 수정에서 취소 또는 폐기 사유를 남겨 주세요.'}
+        </div>}
         {h && (
           <div className="j-banner">
             <div>
@@ -653,21 +675,21 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
           </div>
         )}
         <div className="j-chips">
-          {keys(stages).map((stage) => (
+          {stageList(i).map((stage) => (
             <button
               key={stage}
               aria-pressed={s.phase === stage}
               disabled={!canReview(i, stage)}
               onClick={() => go(i, stage, s.phase === stage ? s.replay : undefined)}
             >
-              {stage === 'entry' && !isTrade(i) ? '계획 당시' : stages[stage] + ' 차트'}
+              {stage === 'entry' && !isTrade(i) ? '계획 당시' : stageName(i,stage) + ' 차트'}
             </button>
           ))}
         </div>
         {h && !canReview(i, 'entry') && <small>최초 체결 시각이 없어 종료 차트만 제공해요.</small>}
         {s.phase && (
           <div>
-            <div className="j-replay-mode">
+            {!i.missed && <div className="j-replay-mode">
               {s.execution && (
                 <label className="j-check">
                   <input type="checkbox" checked={s.includeBar}
@@ -682,7 +704,7 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
                   현재 작도 함께 보기
                 </label>
               )}
-            </div>
+            </div>}
             <small className="j-foot">
               {localStamp(s.replay!)} KST ·{' '}
               {s.includeBar ? '체결 이후 같은 봉의 움직임까지 표시' : '이 시각까지 마감된 봉만 표시'}
@@ -693,11 +715,11 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
             </small>
           </div>
         )}
-        {s.phase === 'holding' && end > start && (
+        {s.phase === 'holding' && end > sliderStart && (
           <input
-            aria-label="보유 시점"
+            aria-label={i.missed?'종료 후 시점':'보유 시점'}
             type="range"
-            min={start}
+            min={sliderStart}
             max={end}
             step="any"
             value={s.replay}
@@ -761,6 +783,9 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
       ) : (
         linkedPlan && <JournalGroup title="계획 연결">{linkedPlan}</JournalGroup>
       )}
+      {i.missed && <JournalGroup title="대기 구간과 종료 후 흐름">
+        <MissedAnalysis item={i}/>
+      </JournalGroup>}
       {isTrade(i) && !i.paper && !i.planId && !!options.length && (
         <JournalGroup title="계획 연결">
           <div className="j-linker">
@@ -778,12 +803,13 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
           </div>
         </JournalGroup>
       )}
-      {s.page === 'plan' ? (
+      {(s.page === 'plan' || i.missed) && (
         <>
           <JournalGroup>
             {fields('thesis', '진입 근거', '어떤 구간에서 무엇을 확인했나?')}
             {fields('invalidation', '무효화 조건', '어디를 넘으면 가설이 깨지는가?')}
-            {fields('memo', '보유 중 메모', '추가 판단, 목표 변경과 이유')}
+            {i.missed ? fields('memo', '계획 메모', '주문 대기 중 변경한 내용과 이유') :
+              fields('memo', '보유 중 메모', '추가 판단, 목표 변경과 이유')}
           </JournalGroup>
           <JournalGroup title="진입 유형">
             <div className="j-chips">
@@ -812,15 +838,16 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
             </form>
           </JournalGroup>
         </>
-      ) : (
+      )}
+      {s.page === 'review' && (
         <>
-          <JournalGroup title="진입 근거">
+          {!i.missed && <JournalGroup title="진입 근거">
             <div className="j-hint">
               {i.thesis || source.thesis || '진입 근거 탭에서 당시 판단을 적어 주세요.'}
               {i.invalidation && <p>무효화 · {i.invalidation}</p>}
               {i.memo && <p>보유 중 · {i.memo}</p>}
             </div>
-          </JournalGroup>
+          </JournalGroup>}
           <JournalGroup title="계획을 지켰나?">
             <div className="j-chips">
               {(['지켰다', '일부 변경', '이탈'] as const).map((v) => (
@@ -838,7 +865,9 @@ function Detail({ j, s, gate, item: i, go, plans, drawPosition }: DetailProps) {
           </JournalGroup>
         </>
       )}
-      {!isTrade(i) && !i.paper && (
+      {!isTrade(i) && !i.paper && !i.missed && plan &&
+        <button className="j-primary" onClick={()=>editMissed(i)}><BookOpen/>미체결·폐기 복기로 이동</button>}
+      {!isTrade(i) && !i.paper && !i.missed && (
         <div className="j-row">
           <button className="j-link" onClick={() => save({ archived: !i.archived })}>
             {i.archived ? '계획 복원' : '계획 보관'}

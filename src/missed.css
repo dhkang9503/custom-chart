@@ -1,0 +1,96 @@
+.j-scopes {
+  background: #0c131e;
+  border: 1px solid #273345;
+  border-radius: 9px;
+  padding: 3px;
+  gap: 2px;
+}
+.j-scopes button {
+  flex: 1;
+  border-color: transparent;
+  background: none;
+  color: #a9b9cf;
+  padding: 4px 2px;
+  white-space: nowrap;
+}
+.j-scopes button[aria-pressed='true'] {
+  background: #2a2942;
+  color: #e0d4ff;
+  border-color: #4d446d;
+}
+.j-card .j-amber,
+.missed-levels span:first-child b {
+  color: var(--accent);
+}
+.missed-levels span:nth-child(2) b {
+  color: #ff8da0;
+}
+.missed-levels span:last-child b {
+  color: #61e1be;
+}
+.missed-preview {
+  background: #172336;
+  border: 1px solid #31435c;
+  border-radius: 10px;
+  padding: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.missed-preview .j-row {
+  color: #c9dcf6;
+}
+.missed-levels {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin-top: 12px;
+}
+.missed-levels span {
+  color: #adbed5;
+  font-size: 11px;
+}
+.missed-levels b {
+  display: block;
+  margin-top: 4px;
+  font-size: 14px;
+}
+.missed-editor .j-row select {
+  width: auto;
+  min-width: 74px;
+}
+.missed-editor label select {
+  margin-top: 5px;
+}
+.missed-editor input[type='datetime-local'] {
+  color-scheme: dark;
+  max-width: 100%;
+}
+.missed-error {
+  color: #ff8da0;
+  padding: 6px 14px;
+  font-size: 12px;
+}
+footer .position-actions .pos-missed {
+  background: #2a2640;
+  color: #ded3ff;
+  gap: 0;
+}
+footer .pos-missed svg {
+  margin-right: 5px;
+}
+@container charts (max-width: 890px) {
+  footer .position-actions .pos-missed span {
+    display: none;
+  }
+}
+@container charts (max-width: 620px) {
+  footer .context.position-actions .pos-missed {
+    flex: 1;
+    min-width: 43px;
+  }
+}
+@container charts (max-width: 410px) {
+  footer .position-actions [aria-label='포지션 계획 저장'] svg,
+  footer .position-actions [aria-label='포지션 추가'] svg,
+  footer .position-actions .pos-missed svg {
+    display: none;
+  }
+}

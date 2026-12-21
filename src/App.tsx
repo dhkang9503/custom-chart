@@ -111,7 +111,8 @@ import { PositionEditor, type PlanNotes } from './PositionEditor.tsx'
 import { newPositionRisk, rememberPreferences, type Preferences } from './positionDefaults.ts'
 import { addPositionPoint, dragPosition, positionPlan, positionStepError, positionLabels, settingsOf, validPosition } from './position.ts'
 import { PositionSummary } from './PositionTags.tsx'
-import { journalView, phaseTime, type JournalItem } from './journal.ts'
+import { MissedEditor } from './MissedReview.tsx'
+import { journalView, phaseTime, same, type JournalItem } from './journal.ts'
 import { replayBars } from './replay.ts'
 import { direction, type RiskPlan } from './risk.ts'
 
@@ -144,6 +145,7 @@ export default function App() {
   const [journal, setJournal] = useState(()=>{
     try {return localStorage.getItem('chart.desk')==='journal'} catch {return false}
   })
+  const [missedEdit, setMissedEdit] = useState<{seed:JournalItem; original?:JournalItem; drawing?:Drawing}>()
   const [positionEditor, setPositionEditor] = useState<{item:Drawing; saving:boolean}>()
   const [dragged,setDragged] = useState<Drawing>()
   const exchangeEnabled = shared && cycle.status !== '연결 권한 없음'
@@ -310,7 +312,7 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (manager || positionEditor || drawingEditor || research || (!dock.wide && gateOpen) || (!dock.wide && scenarios && !picker)) return
+      if (manager || missedEdit || positionEditor || drawingEditor || research || (!dock.wide && gateOpen) || (!dock.wide && scenarios && !picker)) return
       if (!picker && e.target instanceof HTMLElement &&
           e.target.closest('.sc-panel, input, select, textarea, [contenteditable]')) return
       if (picker) {
@@ -515,6 +517,40 @@ export default function App() {
     patch({views:[views[0],view],drawings:matching ? drawings : [...drawings,item]})
     setSelected((matching ?? item).id)
   }
+  function reviewPosition(d: Drawing) {
+    if (!book.ready || book.conflict || conflict) return notify('일지 공유 상태를 확인해 주세요.')
+    const plan = positionPlan(d)
+    const existing = book.items.find(i => i.missed && i.snapshot?.some(v=>v.id===d.id && v.tool==='position')
+      && same(i.plan,plan))
+    if (existing) {
+      setMissedEdit({seed:existing,original:existing})
+      return
+    }
+    const snapshot = drawings.filter(v=>v.side===1 && d.side===1 && v.tool!=='position' && !hidden.has(v.id))
+    if (d.side===1) snapshot.push(d)
+    const seed: JournalItem = {
+      id:crypto.randomUUID(),created:Date.now(),side:direction(plan)!,period,plan,snapshot,
+    }
+    setMissedEdit({seed,drawing:d})
+  }
+  function saveMissed(item: JournalItem) {
+    book.save({...item,archived:true})
+    setMissedEdit(undefined)
+    changeDesk(true)
+    cancel()
+    showGate(false)
+    showJournal(true)
+    if (dock.wide && !dock.open) dock.toggle()
+    page.viewMissed(true)
+    page.show('review',item)
+    if (journal) go(item,'exit')
+    else {
+      const at = item.missed!.at
+      book.setDoc(old=>({...old,period:item.period,views:[old.views[0],journalView(periods[item.period],at,window.innerWidth)]}))
+      page.setPhase('exit')
+    }
+    notify('미체결·폐기 복기에 기록했어요.')
+  }
   function applyPosition(next:Drawing,prefs:Preferences,notes?:PlanNotes) {
     const current = drawings.find(d=>d.id===next.id)
     if (!current || JSON.stringify(current)!==JSON.stringify(positionEditor?.item) || conflict ||
@@ -546,7 +582,7 @@ export default function App() {
   const go:Replay=(i,phase,at)=>{
     cancel()
     const time=phaseTime(i,phase,Date.now(),at)
-    const tf=page.phase && page.item?.id===i.id ? period : i.period
+    const tf=page.phase && page.item?.id===i.id && page.item.period===i.period ? period : i.period
     page.setPhase(phase)
     page.setHold(phase === 'holding' ? time : 0)
     patch({period:tf,views:[views[0],journalView(periods[tf],time,window.innerWidth)]})
@@ -1165,6 +1201,7 @@ export default function App() {
                 <Settings2/><span>{active.risk!.leverage}× · {active.risk!.percent ? active.risk!.percent+'%' : +active.risk!.budget.toFixed(4)+' USDT'}</span>
               </button>
               <button aria-label="포지션 계획 저장" onClick={()=>setPositionEditor({item:active,saving:true})}><BookmarkPlus/>계획 저장</button>
+              <button aria-label="포지션 미체결·폐기 복기" className="pos-missed" onClick={()=>reviewPosition(active)}><BookOpen/><span>미체결 </span>복기</button>
               <button aria-label="포지션 추가" onClick={()=>selectTool('position')}><ChartNoAxesCombined/>추가</button>
             </> : <button aria-label={tools[active.tool][1] + (active.tool === 'box' ? ' 색상과 글씨' : ' 색상')}
               onClick={() => openEditor(active)}>
@@ -1289,10 +1326,16 @@ export default function App() {
       </footer>
       </div>
       {split && <DockDivider {...dock} />}
+      {missedEdit && <MissedEditor item={missedEdit.seed} close={()=>setMissedEdit(undefined)} save={saveMissed}
+        stale={!book.ready || book.conflict || conflict ||
+          !same(book.items.find(i=>i.id===missedEdit.seed.id),missedEdit.original) ||
+          book.items.some(i=>i.planId===missedEdit.seed.id) ||
+          (!!missedEdit.drawing && !same(drawings.find(d=>d.id===missedEdit.drawing!.id),missedEdit.drawing))} />}
       {positionEditor && <PositionEditor drawing={positionEditor.item} saving={positionEditor.saving}
         account={exchange.data?.account} quote={recent?.c} ready={book.ready && !book.conflict}
         apply={applyPosition} close={()=>setPositionEditor(undefined)} />}
       {showBook && <JournalPanel journal={book} state={page} gate={exchange.data} go={go} drawPosition={startPosition}
+        editMissed={item=>setMissedEdit({seed:item,original:item})}
         wide={dock.wide} ratio={dock.ratio} close={dock.wide?dock.toggle:()=>showJournal(false)}/>}
       {gateOpen && <GatePanel view={exchange} docked={dock.wide} ratio={dock.ratio}
         close={() => { showGate(false); if (dock.wide) dock.toggle() }} />}
