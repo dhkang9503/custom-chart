@@ -1,3 +1,5 @@
+import { PositionTags } from './PositionTags.tsx'
+import { dragPosition, tick, positionShapes } from './position.ts'
 import { TradeOverlay, type Guides } from './TradeOverlay.tsx'
 import { PositionRisk } from './PositionRisk.tsx'
 import { orderName, orderPrice, orderTint, quantityText, type Overlay } from './gateLayers.ts'
@@ -72,6 +74,8 @@ type Props = {
   draft?: Drawing
   selected?: string
   placing: boolean
+  placingPosition: boolean
+  onPositionPreview: (d?: Drawing) => void
   locked: boolean
   magnet: Magnet
   onView: (view: View) => void
@@ -163,12 +167,13 @@ export default function Chart(props: Props) {
     }
   }, [])
 
+  const active = editing ? drawings.map((d) => (d.id === editing.id ? editing : d)) : drawings.slice()
+  if (draft) {
+    const point = cursor && (draft.tool === 'position' ? {...cursor.point, p:tick(cursor.point.p)} : cursor.point)
+    active.push({ ...draft, points: point ? [...draft.points, point] : draft.points })
+  }
+  const shapes = positionShapes(active, co, draft?.id ?? selected)
   useLayoutEffect(() => {
-    const active = editing ? drawings.map((d) => (d.id === editing.id ? editing : d)) : drawings.slice()
-    if (draft) {
-      const next = cursor ? [...draft.points, cursor.point] : draft.points
-      active.push({ ...draft, points: next })
-    }
     orderTags.current = []
     boxTags.current = render(canvas.current!, {
       co,
@@ -184,6 +189,7 @@ export default function Chart(props: Props) {
       band: props.band,
       anchorOffset: props.anchorOffset,
       drawings: active,
+      shapes,
       selected: draft?.id ?? selected,
       volume: props.volume,
       lineMode: props.lineMode,
@@ -245,6 +251,7 @@ export default function Chart(props: Props) {
         origin: midpoint(a, b),
         distance: Math.max(5, distance(a, b)),
       }
+      if (editRef.current?.tool === 'position') props.onPositionPreview()
       setEditing(undefined)
       editRef.current = undefined
       props.onCursor()
@@ -255,7 +262,7 @@ export default function Chart(props: Props) {
       return
     }
     const current = cursor?.touch && touch ? co.xy(cursor.point) : undefined
-    if (current && current.x >= 0 && current.x <= w && current.y >= 0 && current.y <= h) {
+    if (!props.placingPosition && current && current.x >= 0 && current.x <= w && current.y >= 0 && current.y <= h) {
       gesture.current = {
         ...common,
         mode: 'inspect',
@@ -266,14 +273,14 @@ export default function Chart(props: Props) {
       return
     }
     if (props.placing) {
-      gesture.current = { ...common, mode: touch ? 'inspect' : 'draw', cursorStart: pos }
+      gesture.current = { ...common, mode: touch && !props.placingPosition ? 'inspect' : 'draw', cursorStart: pos }
       inspect(pos, touch)
       return
     }
     const editable = drawings.filter(d => !props.lockedIds.includes(d.id))
-    const target = hit(editable, co, pos, selected, boxTags.current.filter(t => !props.lockedIds.includes(t.id)))
+    const target = hit(editable, co, pos, selected, boxTags.current.filter(t => !props.lockedIds.includes(t.id)), shapes)
     if (target && !props.locked && target.d.id === selected) {
-      if (touch && target.index >= 0) {
+      if (touch && target.index >= 0 && target.d.tool !== 'position') {
         const point = target.d.points[target.index]
         gesture.current = { ...common, mode: 'inspect', cursorStart: co.xy(point), handle: target.index }
         const raw = { t: co.t(co.xy(point).x), p: point.p }
@@ -294,6 +301,14 @@ export default function Chart(props: Props) {
   }
   function edit(g: Gesture, pos: XY) {
     const { d, index } = g.target!
+    if (d.tool === 'position') {
+      const next = dragPosition(d,index,co.p(pos.y)-co.p(g.origin.y),co.t(pos.x)-co.t(g.origin.x))
+      editRef.current = next
+      setEditing(next)
+      props.onPositionPreview(next)
+      props.onCursor()
+      return
+    }
     const points = d.points.slice()
     if (index >= 0) {
       points[index] = inspect(pos)
@@ -385,6 +400,7 @@ export default function Chart(props: Props) {
       }
     }
     gesture.current = pointers.current.size ? { ...g, mode: 'cancel' } : null
+    if (editRef.current?.tool === 'position') props.onPositionPreview()
     setEditing(undefined)
     editRef.current = undefined
   }
@@ -457,6 +473,7 @@ export default function Chart(props: Props) {
             if (!gesture.current && e.pointerType === 'mouse') props.onCursor()
           }}
         />
+        <PositionTags shapes={shapes} drawings={active} co={co} selected={draft?.id ?? selected} hideAmounts={props.hideAmounts} />
         {props.guides && <TradeOverlay guides={props.guides} co={co} bars={bars} step={step} />}
         {!!zones.length && cursor?.raw && !props.placing && !editing && cursor.handle === undefined &&
           <VolumeTooltip zones={zones} point={cursor.raw} co={co} />}

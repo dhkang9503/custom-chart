@@ -1,3 +1,4 @@
+import { positionHit, positionShapes, type PositionShapes } from './position.ts'
 import { groupOrders, orderName, orderTint, quantityText, protective, type Overlay, type OrderGroup } from './gateLayers.ts'
 import { type Plan } from './scenario.ts'
 import type { Band } from './fibHistory.ts'
@@ -110,6 +111,7 @@ function segments(d: Drawing, co: Coords): Segment[] {
   }
   if (!b) return []
   switch (d.tool) {
+    case 'position': return []
     case 'measure':
     case 'box': {
       const { left, right, top, bottom } = boxBounds(d, co)
@@ -152,7 +154,16 @@ function distance(p: XY, [a, b]: Segment) {
   const k = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy || 1), 0, 1)
   return Math.hypot(p.x - a.x - k * dx, p.y - a.y - k * dy)
 }
-export function hit(drawings: Drawing[], co: Coords, mouse: XY, selected?: string, tags: BoxTag[] = []) {
+export function hit(drawings: Drawing[], co: Coords, mouse: XY, selected?: string, tags: BoxTag[] = [], shapes = positionShapes(drawings,co,selected)) {
+  // Selected price bars and the newest position take priority over background drawings.
+  const positions = drawings.filter(d => d.tool === 'position').reverse()
+    .sort((a,b) => Number(b.id === selected) - Number(a.id === selected))
+  let inside
+  for (const d of positions) {
+    const found = positionHit(d, co, mouse, shapes)
+    if (found && found.index >= 0) return found
+    inside ??= found
+  }
   const tag = tags.find(r => mouse.x >= r.left && mouse.x <= r.right && mouse.y >= r.top && mouse.y <= r.bottom)
   if (tag) {
     const d = drawings.find(d => d.id === tag.id)
@@ -163,10 +174,31 @@ export function hit(drawings: Drawing[], co: Coords, mouse: XY, selected?: strin
     .reverse()
     .sort((a, b) => Number(b.id === selected) - Number(a.id === selected))
   for (const d of ordered) {
+    if (d.tool === 'position') continue
     const i = d.points.findIndex((p) => Math.hypot(co.xy(p).x - mouse.x, co.y(p.p) - mouse.y) < 13)
     if (i >= 0) return { d, index: i }
     if (segments(d, co).some((s) => distance(mouse, s) < 8)) return { d, index: -1 }
   }
+  return inside
+}
+
+function paintPosition(ctx: Ctx, d: Drawing, co: Coords, selected: boolean, fill: boolean, shapes: PositionShapes) {
+  const shape = shapes.get(d.id)
+  if (!shape) return
+  const { left, right, ys } = shape
+  const x = Math.max(0, left), end = Math.min(right, co.w)
+  ys.forEach((y,i) => {
+    const tint = [accent,up,down][i]
+    if (fill) {
+      if (i) {
+        ctx.fillStyle = tint + (selected ? '33' : '21')
+        ctx.fillRect(x, ys[0], end-x, y-ys[0])
+      }
+    } else {
+      line(ctx, {x,y}, {x:end,y}, tint+(selected?'e0':'a8'), selected ? 1.5 : 1)
+      if (selected) dot(ctx, {x:clamp(left,6,co.w-6),y}, tint, 4)
+    }
+  })
 }
 
 function paintChannelBand(ctx: Ctx, d: Drawing, co: Coords, selected: boolean) {
@@ -536,6 +568,7 @@ function paintVolumeZones(ctx: Ctx, co: Coords, zones: VolumeZone[]) {
 }
 
 export type PaintOptions = {
+  shapes?: PositionShapes
   zones?: VolumeZone[]
   plans?: Plan[]
   exchange?: Overlay
@@ -609,6 +642,10 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag
   for (const d of drawings) {
     if (d.tool === 'channel' && d.points.length === 3) paintChannelBand(ctx, d, co, d.id === selected)
   }
+  const shapes = options.shapes ?? positionShapes(drawings,co,selected)
+  const positions = drawings.filter(d => d.tool === 'position')
+    .sort((a,b) => Number(a.id === selected) - Number(b.id === selected))
+  for (const d of positions) paintPosition(ctx,d,co,d.id===selected,true,shapes)
   const boxes = drawings.filter(d => d.tool === 'box' && d.points.length === 2)
   for (const d of boxes) paintDrawing(ctx, d, co, d.id === selected, step)
   let maxVol = 1,
@@ -666,8 +703,14 @@ export function render(canvas: HTMLCanvasElement, options: PaintOptions): BoxTag
   }
   if (last && lastY >= 0 && lastY <= h)
     priceLine(ctx, w, lastY, last.c >= last.o ? up : down, 'last')
-  for (const d of drawings) if (d.tool !== 'box') paintDrawing(ctx, d, co, d.id === selected, step)
+  for (const d of drawings) if (d.tool !== 'box' && d.tool !== 'position') paintDrawing(ctx, d, co, d.id === selected, step)
+  for (const d of positions) paintPosition(ctx,d,co,d.id===selected,false,shapes)
   const occupied = paintPlans(ctx, co, options.plans ?? [], options.preview, options.exchange, options.orderTags)
+  for (const d of positions) {
+    const layout = shapes.get(d.id)
+    for (const l of layout?.labels ?? [])
+      occupied.push({left:l.x,right:l.x+l.width,top:l.y-11,bottom:l.y+11})
+  }
   for (const d of boxes) if (d.id === selected) {
     for (const p of d.points) {
       const pos = co.xy(p)

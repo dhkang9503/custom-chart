@@ -8,7 +8,7 @@ import { DrawingEditor } from './BoxEditor.tsx'
 import type { Band } from './fibHistory.ts'
 import { useState, useEffect, useMemo, useRef } from 'react'
 import {
-  BookOpen, Calculator, NotebookPen,
+  BookOpen, ChartNoAxesCombined, BookmarkPlus, NotebookPen,
   Layers,
   Waypoints,
   ChartCandlestick,
@@ -107,7 +107,10 @@ import { shared, personalDrawings, useWorkspace, type Workspace } from './worksp
 
 import { useJournal } from './useJournal.ts'
 import { JournalPanel, JournalBar, useJournalPage, type Replay } from './JournalPanel.tsx'
-import { CalculatorBar, CalculatorPanel, useRisk } from './Calculator.tsx'
+import { PositionEditor, type PlanNotes } from './PositionEditor.tsx'
+import { newPositionRisk, rememberPreferences, type Preferences } from './positionDefaults.ts'
+import { positionPlan, positionStepError, positionLabels, settingsOf, tick, validPosition } from './position.ts'
+import { PositionSummary } from './PositionTags.tsx'
 import { journalView, phaseTime, type JournalItem } from './journal.ts'
 import { replayBars } from './replay.ts'
 import { direction, type RiskPlan } from './risk.ts'
@@ -120,6 +123,7 @@ const tools = {
   box: [Square, '박스'],
   channel: [Equal, '평행채널'],
   measure: [Ruler, '측정'],
+  position: [ChartNoAxesCombined, '포지션'],
 } as const
 const modes = { free: [Unlink2, '독립'], sync: [Link2, '동기화'], map: [ScanLine, '프랙탈'] } as const
 const magnets = { off: '꺼짐', weak: '약한 자석', strong: '강한 자석' }
@@ -140,13 +144,13 @@ export default function App() {
   const [journal, setJournal] = useState(()=>{
     try {return localStorage.getItem('chart.desk')==='journal'} catch {return false}
   })
-  const [calc,calculate] = useState(false)
+  const [positionEditor, setPositionEditor] = useState<{item:Drawing; saving:boolean}>()
+  const [dragged,setDragged] = useState<Drawing>()
   const exchangeEnabled = shared && cycle.status !== '연결 권한 없음'
   const exchange = useExchange(exchangeEnabled)
   const book = useJournal(journal,exchange.data)
   const page = useJournalPage(book,exchange.data)
   const volumeLayers = useVolumeLayers(journal)
-  const risk = useRisk(exchange.data?.account)
   const {doc,setDoc,status,conflict,choose,epoch} = journal ? book : cycle
   const count = cycle.count
   const { period, mode, drawings, anchors, magnet } = doc
@@ -162,10 +166,10 @@ export default function App() {
   const [scenarios, showScenarios] = useState(false)
   const [gate, showGate] = useState(false)
   const [journalOpen, showJournal] = useState(false)
-  const gateOpen = !calc && gate && exchangeEnabled && (!dock.wide || dock.open)
-  const showBook = journal && !calc && !gateOpen && (dock.wide ? dock.open : journalOpen)
-  const split = dock.wide && (dock.open || calc)
-  const expanded = journal || (calc && (cycleExpanded===0 || !dock.wide)) ? 1 : cycleExpanded
+  const gateOpen = gate && exchangeEnabled && (!dock.wide || dock.open)
+  const showBook = journal && !gateOpen && (dock.wide ? dock.open : journalOpen)
+  const split = dock.wide && dock.open
+  const expanded = journal ? 1 : cycleExpanded
   const [manager, manage] = useState(false)
   const hidden = useLocalList('hidden')
   const locked = useLocalList('locked')
@@ -260,6 +264,7 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setMessage(''), 2600)
   }
   function cancel() {
+    setDragged(undefined)
     setSetup(undefined)
     setTool('pointer')
     setDraft(undefined)
@@ -303,11 +308,7 @@ export default function App() {
   }, [])
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (calc && !setup) {
-        if (e.key === 'Escape') calculate(false)
-        return
-      }
-      if (manager || drawingEditor || research || (!dock.wide && gateOpen) || (!dock.wide && scenarios && !picker)) return
+      if (manager || positionEditor || drawingEditor || research || (!dock.wide && gateOpen) || (!dock.wide && scenarios && !picker)) return
       if (!picker && e.target instanceof HTMLElement &&
           e.target.closest('.sc-panel, input, select, textarea, [contenteditable]')) return
       if (picker) {
@@ -478,27 +479,61 @@ export default function App() {
     highlight(undefined)
     openResearch(false)
     showBand(undefined)
-    calculate(false)
     setJournal(next)
     try {localStorage.setItem('chart.desk',next?'journal':'fractal')} catch { /* This tab only */ }
   }
-  function openCalculator(plan?:RiskPlan) {
+  function startPosition(plan?: RiskPlan) {
+    if (doc.locked || !book.ready || conflict) return notify('작도 잠금과 공유 상태를 확인해 주세요.')
+    page.live()
     cancel()
-    if (plan) risk.load(plan)
-    else risk.open(recent?.c)
-    calculate(true)
+    if (!dock.wide) showJournal(false)
+    if (!page.layers.drawings) page.setLayer('drawings',true)
+    const view = journalView(step,Date.now(),window.innerWidth)
+    if (!plan) {
+      if (replay) patch({views:[views[0],view]})
+      setTool('position')
+      return
+    }
+    const t = Date.now()-view.span*.15
+    const item:Drawing = {
+      id:crypto.randomUUID(),side:1,tool:'position',risk:settingsOf(plan),
+      points:[{t,p:plan.entry},{t:t+view.span*.22,p:plan.target},{t:t+view.span*.22,p:plan.stop}],
+    }
+    const matching = drawings.find(d => d.tool==='position' && !hidden.has(d.id) && !locked.has(d.id)
+      && JSON.stringify(positionPlan(d))===JSON.stringify(positionPlan(item)))
+    if (matching) view.center = matching.points[0].t+view.span*.15
+    const mid = (plan.target+plan.stop)/2
+    view.scale = {mid,range:Math.max(1,Math.abs(plan.target-plan.stop)*1.45)}
+    if (!matching) {
+      if (drawings.length >= 500) return notify('작도는 최대 500개까지 저장할 수 있어요.')
+      setHistory(h=>[...h.slice(-49),drawings])
+      setRedo([])
+    }
+    patch({views:[views[0],view],drawings:matching ? drawings : [...drawings,item]})
+    setSelected((matching ?? item).id)
   }
-  function savePlan(plan:RiskPlan) {
-    if (!book.ready || !direction(plan)) return
-    const i:JournalItem={
+  function applyPosition(next:Drawing,prefs:Preferences,notes?:PlanNotes) {
+    const current = drawings.find(d=>d.id===next.id)
+    if (!current || JSON.stringify(current)!==JSON.stringify(positionEditor?.item) || conflict ||
+        blocked(drawings.map(d=>d===current?next:d)) || (journal && (!book.ready || replay || !page.layers.drawings))) {
+      setPositionEditor(undefined)
+      return notify('작도가 바뀌었어요. 다시 선택해 주세요.')
+    }
+    const updated = drawings.map(d=>d===current?next:d)
+    if (JSON.stringify(next)!==JSON.stringify(current)) commit(updated)
+    const remembered = rememberPreferences(prefs, next.risk!.budget)
+    setPositionEditor(undefined)
+    if (!remembered) notify('이 기기에 기본 설정을 기억할 수 없어요.')
+    if (!notes) return
+    const plan = positionPlan(next)
+    const i:JournalItem = {
       id:crypto.randomUUID(),created:Date.now(),side:direction(plan)!,period,plan,
-      thesis:risk.note.trim(),title:risk.name.trim(),snapshot:book.doc.drawings,
+      thesis:notes.thesis.trim(),title:notes.title.trim(),
+      snapshot:(journal ? updated : book.doc.drawings).filter(d=>d.tool!=='position'),
     }
     book.save(i)
-    risk.write('')
-    risk.title('')
     changeDesk(true)
-    calculate(false)
+    cancel()
     showGate(false)
     showJournal(true)
     if (dock.wide && !dock.open) dock.toggle()
@@ -519,7 +554,6 @@ export default function App() {
     patch({views:[views[0],journalView(step,Date.now(),window.innerWidth)]})
   }
   function openGate() {
-    calculate(false)
     if (dock.wide) {
       if (!dock.open || gateOpen) dock.toggle()
       showGate(!gateOpen)
@@ -529,14 +563,6 @@ export default function App() {
     }
   }
   function openPlans() {
-    if (calc) {
-      calculate(false)
-      showGate(false)
-      if (dock.wide) {if (!dock.open) dock.toggle()}
-      else if (journal) showJournal(true)
-      else showScenarios(true)
-      return
-    }
     if (journal && !dock.wide) {showJournal(!journalOpen);return}
     showGate(false)
     if (dock.wide) {
@@ -645,8 +671,19 @@ export default function App() {
     }
     const d: Drawing = draft ?? { id: crypto.randomUUID(), side, tool, points: [],
       ...(tool === 'box' ? { extendRight: true } : {}) }
+    if (tool === 'position') {
+      point = {...point,p:tick(point.p)}
+      const error = positionStepError([...d.points,point])
+      if (error) return notify(error)
+      if (!d.risk) {
+        const { risk, notice } = newPositionRisk(exchange.data?.account)
+        if (notice) notify(notice)
+        d.risk = risk
+      } else if (d.points.length === 2 && message.includes('손절가')) setMessage('')
+    }
     const next = { ...d, points: [...d.points, point] }
     if (next.points.length === pointCount[tool]) {
+      if (drawings.length >= 500) return notify('작도는 최대 500개까지 저장할 수 있어요.')
       // Only snap the time of the left edge. Freehand zone prices stay exact.
       const start = tool === 'box' ? boxStart(next) : undefined
       const first = start !== undefined ? closest(data[side], start) : undefined
@@ -658,6 +695,7 @@ export default function App() {
     } else setDraft(next)
   }
   function edit(d: Drawing) {
+    if (!validPosition(d)) return notify(positionStepError(d.points) || '포지션 가격을 확인해 주세요.')
     commit(drawings.map((item) => (item.id === d.id ? d : item)))
   }
   function confirmCursor() {
@@ -710,9 +748,11 @@ export default function App() {
         key={(journal?'journal':'cycle') + side}
         minute={step<HOUR}
         hideAmounts={exchange.hidden}
-        plans={side===1 && !journal && !calc ? shown : undefined}
-        guides={side!==1 ? undefined : calc ? {levels:risk.plan,move:risk.move} : journal ? page.markers() : undefined}
-        exchange={side !== 1 || replay || calc ? undefined : journal && exchange.overlay ?
+        plans={side===1 && !journal ? shown : undefined}
+        guides={journal && side === 1 ? page.markers(
+          drawings.filter(d => !hidden.has(d.id)), active?.tool === 'position' || tool === 'position',
+        ) : undefined}
+        exchange={side !== 1 || replay ? undefined : journal && exchange.overlay ?
           {...exchange.overlay, hidden:[...exchange.overlay.hidden.filter(l=>l!=='fills'),
             ...(!page.layers.fills ? ['fills' as const]:[]),...(!page.layers.prices ? ['tp' as const,'sl' as const]:[])]}
           :exchange.overlay}
@@ -758,7 +798,9 @@ export default function App() {
         band={band && band.owner === active && active?.side===side && !handlePreview ? band : undefined}
         selected={selected}
         placing={placing}
-        locked={calc || doc.locked || !!replay || (journal && !book.ready)}
+        placingPosition={tool==='position'}
+        onPositionPreview={setDragged}
+        locked={doc.locked || !!replay || (journal && !book.ready)}
         lockedIds={locked.values}
         magnet={magnet}
         onView={(view) => patch({ views: linked(side, view) })}
@@ -768,7 +810,7 @@ export default function App() {
         onSelect={setSelected}
         onEdit={edit}
         onExpand={
-          journal || calc || picker
+          journal || picker
             ? undefined
             : () => {
                 setExpanded(expanded === side ? undefined : side)
@@ -789,9 +831,10 @@ export default function App() {
       notify('작도 잠금을 먼저 해제해주세요.')
       return
     }
+    if (next==='position' && !dock.wide) showJournal(false)
     if (next !== tool) {
       setTool(next)
-      if (next !== 'pointer' && cursor?.touch && !handlePreview) setCursor(cursor)
+      if (next !== 'position' && next !== 'pointer' && cursor?.touch && !handlePreview) setCursor(cursor)
     }
   }
   function magnetMenu(value: MagnetMode) {
@@ -906,14 +949,12 @@ export default function App() {
         </button>
         {exchangeEnabled ? <ExchangeSummary view={exchange} open={gateOpen} toggle={openGate}
           disabled={!!picker || (!dock.wide && (placing || !!handlePreview))} /> : <div className="spacer" />}
-        <button className="desk-calc" title="계산기" aria-label="계산기" disabled={!!picker}
-          aria-expanded={calc} onClick={()=>calc?calculate(false):openCalculator()}><Calculator/><span>계산기</span></button>
         <button
           className="header-action plan-open"
           title={journal?'매매일지 패널':'시나리오'}
           aria-label={journal?'매매일지 패널':'시나리오'}
           disabled={!!picker || (!dock.wide && (placing || !!handlePreview))}
-          aria-expanded={journal ? showBook : !calc && (dock.wide ? dock.open && !gateOpen : scenarios)}
+          aria-expanded={journal ? showBook : (dock.wide ? dock.open && !gateOpen : scenarios)}
           onClick={openPlans}
         >
           {journal?<BookOpen/>:<Waypoints />}
@@ -991,7 +1032,7 @@ export default function App() {
           {doc.columns ? <Rows2 /> : <Columns2 />}
         </button>}
       </nav>
-      <div className={'workbench'+(split?' split':'')+(!dock.wide && (calc || showBook)?' j-stack':'')}>
+      <div className={'workbench'+(split?' split':'')+(!dock.wide && showBook?' j-stack':'')}>
       <div className="chart-region">
       <div className={'stage ' + (doc.columns && expanded === undefined ? 'columns' : '')}>
         {doc.columns && expanded === undefined && linkControls}
@@ -1015,7 +1056,7 @@ export default function App() {
           </div>
         )}
       </div>
-      {journal && <JournalBar state={page} go={go} now={toLive} calculating={calc}>
+      {journal && <JournalBar state={page} go={go} now={toLive}>
         <VolumeControls layers={volumeLayers} />
       </JournalBar>}
       {incomplete && (
@@ -1027,7 +1068,9 @@ export default function App() {
           <RefreshCw />
         </button>
       )}
-      {calc && !setup ? <CalculatorBar levels={risk.plan} /> : <footer>
+      {active?.tool==='position' && !doc.locked && !replay &&
+        <PositionSummary drawing={dragged?.id===active.id ? dragged : active} />}
+      <footer>
         {picker ? (
           <div className="context tip sc-picker">
             <span>
@@ -1078,8 +1121,16 @@ export default function App() {
                 ? '끝점 조정'
                 : setup
                   ? markerNames[expected] + ' · ' + anchorNames[setup.points[expected].length] + '점'
+                  : tool==='position' ? (draft?.points.length === 2
+                    ? draft.points[1].p > draft.points[0].p ? '롱 · ' : '숏 · '
+                    : '포지션 · ') + positionLabels[draft?.points.length ?? 0] +
+                    ' (' + ((draft?.points.length ?? 0)+1) + '/3)'
                   : tools[tool][1] + ' · ' + 'ABC'[draft?.points.length ?? 0] + '점'}
             </span>
+            {tool==='position' && draft && <button aria-label="이전 가격" onClick={()=>{
+              setDraft(draft.points.length===1 ? undefined : {...draft,points:draft.points.slice(0,-1)})
+              setCursor(undefined)
+            }}><ArrowLeft/></button>}
             {setup && setup.points[0].length > setup.fixed && (
               <button
                 aria-label="이전 점"
@@ -1106,11 +1157,17 @@ export default function App() {
         ) : active && !doc.locked ? (
           <div className={'context ' + active.tool + '-actions'}>
             <strong>{tools[active.tool][1]}</strong>
-            <button aria-label={tools[active.tool][1] + (active.tool === 'box' ? ' 색상과 글씨' : ' 색상')}
+            {active.tool==='position' ? <>
+              <button aria-label="포지션 설정" title="가격 · 레버리지 · 리스크 설정" className="pos-config" onClick={()=>setPositionEditor({item:active,saving:false})}>
+                <Settings2/><span>{active.risk!.leverage}× · {active.risk!.percent ? active.risk!.percent+'%' : +active.risk!.budget.toFixed(4)+' USDT'}</span>
+              </button>
+              <button aria-label="포지션 계획 저장" onClick={()=>setPositionEditor({item:active,saving:true})}><BookmarkPlus/>계획 저장</button>
+              <button aria-label="포지션 추가" onClick={()=>selectTool('position')}><ChartNoAxesCombined/>추가</button>
+            </> : <button aria-label={tools[active.tool][1] + (active.tool === 'box' ? ' 색상과 글씨' : ' 색상')}
               onClick={() => openEditor(active)}>
               <Palette style={{ color: drawingColor(active) }} />
               {active.tool === 'box' ? '색상·글씨' : '색상'}
-            </button>
+            </button>}
             {active.tool === 'fib' && (
               <>
                 <button aria-label="피보나치 과거 통계" onClick={() => openResearch(true)}>
@@ -1123,15 +1180,15 @@ export default function App() {
                 </button>
               </>
             )}
-            <button
+            {active.tool !== 'position' && <button
               aria-label={tools[active.tool][1] + (active.tool === 'horizontal' ? ' 양쪽 연장' : ' 오른쪽 연장')}
               title={active.tool === 'horizontal' ? '양쪽 연장 · 끄면 기준점 오른쪽만 표시' : '오른쪽 연장'}
               aria-pressed={extended(active)}
               onClick={() => edit(toggleExtension(active))}
             >
               <MoveRight /><span>{active.tool === 'horizontal' && <span className="extend-both">양쪽 </span>}연장</span>
-            </button>
-            {mode === 'map' && (
+            </button>}
+            {mode === 'map' && active.tool !== 'position' && (
               <button onClick={() => copy(active)} aria-label="대응 위치에 복사">
                 <Copy />
                 복사
@@ -1226,19 +1283,20 @@ export default function App() {
             </button>
           </>
         )}
-      </footer>}
+      </footer>
       </div>
       {split && <DockDivider {...dock} />}
-      {calc && <CalculatorPanel form={risk} account={exchange.data?.account} quote={recent?.c}
-        ready={book.ready && !book.conflict} wide={dock.wide} ratio={dock.ratio} save={savePlan} close={()=>calculate(false)}/>}
-      {showBook && <JournalPanel journal={book} state={page} gate={exchange.data} go={go} calculator={openCalculator}
+      {positionEditor && <PositionEditor drawing={positionEditor.item} saving={positionEditor.saving}
+        account={exchange.data?.account} quote={recent?.c} ready={book.ready && !book.conflict}
+        apply={applyPosition} close={()=>setPositionEditor(undefined)} />}
+      {showBook && <JournalPanel journal={book} state={page} gate={exchange.data} go={go} drawPosition={startPosition}
         wide={dock.wide} ratio={dock.ratio} close={dock.wide?dock.toggle:()=>showJournal(false)}/>}
       {gateOpen && <GatePanel view={exchange} docked={dock.wide} ratio={dock.ratio}
         close={() => { showGate(false); if (dock.wide) dock.toggle() }} />}
       {!journal && (scenarios || dock.wide) && (
         <ScenarioPanel
           docked={dock.wide}
-          hiddenDock={dock.wide && (!dock.open || gateOpen || calc)}
+          hiddenDock={dock.wide && (!dock.open || gateOpen)}
           ratio={dock.ratio}
           onEditorChange={showScenarios}
           shared={shared}
@@ -1273,7 +1331,14 @@ export default function App() {
       {manager && <DrawingManager drawings={drawings} locked={locked} hidden={hidden}
         globalLock={doc.locked} shared={shared} close={() => manage(false)}
         name={tool => tools[tool][1]} remove={item => commit(drawings.filter(d => d.id !== item.id))}
-        edit={item => { manage(false); openEditor(item) }} />}
+        edit={item => {
+          manage(false)
+          if (item!=='all' && item.tool==='position') {
+            if (replay) return notify('최근 차트에서 편집해 주세요.')
+            setSelected(item.id)
+            setPositionEditor({item,saving:false})
+          } else openEditor(item)
+        }} />}
       {drawingEditor && !doc.locked && <DrawingEditor
         locked={locked.values}
         initial={drawingEditor} name={drawingEditor === 'all' ? '박스' : tools[drawingEditor.tool][1]} drawings={drawings} bars={feed.data}

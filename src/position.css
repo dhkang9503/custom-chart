@@ -1,0 +1,269 @@
+/* Bands are drawn below the candles. Labels share the chart's pointer handling. */
+.pos-tags {
+  pointer-events: none;
+  position: absolute;
+  inset: 0 auto auto 0;
+  overflow: hidden;
+}
+.pos-shape {
+  position: absolute;
+  inset: 0;
+}
+.pos-shape[data-active='true'] {
+  z-index: 1;
+}
+.pos-tag {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  transform: translateY(-50%);
+  padding: 0 7px;
+  gap: 4px;
+  height: 21px;
+  border-radius: 4px;
+  background: #10161fea;
+  color: var(--accent);
+  border-left: 2px solid currentColor;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: -0.15px;
+  line-height: 1;
+  overflow: hidden;
+}
+.pos-l1 {
+  color: #56dfbd;
+  background: #0a2624ed;
+}
+.pos-l2 {
+  color: #ff8a9d;
+  background: #2d1821ed;
+}
+.pos-tag b {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+.pos-shape[data-active='true'] .pos-tag {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 40%, transparent);
+}
+.pos-summary {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  padding: 7px 8px;
+  gap: 5px 16px;
+  align-items: center;
+  justify-content: center;
+  color: #a9b9cf;
+  background: #111b29;
+  border-top: 1px solid #2c3c50;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.pos-summary b {
+  color: #f1f6ff;
+  font-weight: 600;
+}
+.pos-summary small {
+  font-size: 11px;
+  color: #98acc7;
+}
+.pos-summary em,
+.pos-config span {
+  font-style: normal;
+  color: var(--accent);
+}
+.pos-summary .green {
+  color: #46dfbc;
+}
+.pos-summary .red {
+  color: #ff8295;
+}
+.pos-summary > span {
+  white-space: nowrap;
+}
+.pos-summary > .red {
+  white-space: normal;
+}
+.position-actions .pos-config {
+  color: #ffbf66;
+  background: #352a20;
+}
+.pos-editor .j-side {
+  max-height: calc(92dvh - 3px);
+}
+.pos-editor .j-head,
+.pos-editor .box-save {
+  flex: none;
+}
+.pos-editor .pos-prices {
+  margin-top: 0;
+}
+.pos-prices label:first-child {
+  color: #ffc179;
+}
+.pos-prices label:nth-child(2) {
+  color: #56dfbd;
+}
+.pos-prices label:last-child {
+  color: #ff8a9d;
+}
+.pos-notes label + label {
+  margin-top: 9px;
+}
+.pos-editor .j-banner {
+  padding: 9px 12px;
+}
+.pos-editor .j-info p + p {
+  margin-top: 4px;
+}
+.pos-editor .j-scroll {
+  padding-block: 6px 12px;
+}
+.pos-editor .box-save button {
+  min-width: 0;
+}
+.pos-editor .j-scroll > * + * {
+  margin-top: 10px;
+}
+.pos-editor .j-scroll > .pos-prices {
+  margin-top: 0;
+}
+.layer-name .pos-compare {
+  color: #ffc479;
+}
+@container charts (max-width: 1120px) {
+  footer .toolList {
+    gap: 0;
+  }
+  footer .toolList button {
+    padding-inline: 6px;
+  }
+}
+@container charts (max-width: 780px) {
+  .pos-summary {
+    font-size: 11px;
+    gap: 3px 11px;
+    padding-block: 5px;
+  }
+  footer .position-actions strong {
+    display: none;
+  }
+  footer .position-actions button {
+    padding-inline: 4px;
+    gap: 3px;
+    font-size: 11px;
+  }
+  footer .position-actions {
+    gap: 2px;
+  }
+  footer .toolList button {
+    padding-inline: 2px;
+    min-width: 0;
+  }
+}
+@container charts (max-width: 620px) {
+  footer:has(.position-actions) .magnet,
+  footer:has(.position-actions) .lock,
+  footer:has(.position-actions) .separator {
+    display: none;
+  }
+  footer .context.position-actions .pos-config {
+    flex: 2.2;
+    min-width: 75px;
+  }
+  footer .context.position-actions .pos-config span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  footer .context.position-actions button[aria-label='포지션 계획 저장'] {
+    flex: 1.4;
+    min-width: 42px;
+  }
+  footer .context.position-actions button[aria-label='포지션 추가'] {
+    min-width: 28px;
+  }
+  footer .toolList,
+  .j-stack footer .toolList {
+    flex: 8;
+    gap: 0;
+    min-width: 0;
+  }
+  footer .toolList button {
+    padding-inline: 0;
+    min-width: 0;
+    flex: 1;
+  }
+  footer .toolList button span {
+    display: none;
+  }
+  footer .toolList button small {
+    display: block;
+    font-size: 9px;
+    line-height: 13px;
+  }
+  footer:has(.toolList) .separator,
+  footer:has(.toolList) .lock {
+    display: none;
+  }
+  footer:has(.toolList) > button {
+    flex: 1;
+    min-width: 0;
+    padding-inline: 0;
+  }
+  footer:has(.toolList) {
+    gap: 0;
+    padding-inline: 2px;
+  }
+  .pos-summary {
+    gap: 2px 9px;
+  }
+  .pos-summary small {
+    font-size: 10px;
+  }
+}
+@container charts (max-width: 430px) {
+  footer .position-actions ~ .undo {
+    display: none;
+  }
+  .pos-summary {
+    display: grid;
+    grid-template-columns: auto auto;
+    justify-content: space-evenly;
+    gap: 3px;
+  }
+  .pos-summary > b {
+    display: none;
+  }
+  .pos-summary span:nth-child(2) {
+    grid-column: 1/-1;
+    text-align: center;
+  }
+  .pos-summary span:last-child {
+    grid-column: 1/-1;
+    text-align: center;
+  }
+  footer .context.tip span {
+    font-size: 11px;
+    padding-inline: 2px;
+  }
+}
+@media (max-width: 500px) {
+  .pos-editor {
+    margin: auto auto 0;
+    width: 100%;
+    border-radius: 16px 16px 0 0;
+  }
+  .pos-editor .j-scroll {
+    padding-inline: 12px;
+  }
+  .pos-editor .j-side .pos-prices input {
+    font-size: 14px;
+    padding: 7px 6px;
+  }
+  .pos-editor .box-save {
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  }
+}

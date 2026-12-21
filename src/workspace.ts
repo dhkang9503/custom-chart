@@ -1,3 +1,4 @@
+import { validPosition } from './position.ts'
 import { readLegacy, validPlans, type Plan } from './scenario.ts'
 import {
   cacheKey,
@@ -83,7 +84,8 @@ export function validate(value: unknown): value is Workspace {
         (d.boxLabel === undefined || (d.tool === 'box' && validBoxLabel(d.boxLabel))) &&
         Array.isArray(d.points) &&
         d.points.length === pointCount[d.tool] &&
-        d.points.every((p) => p && Number.isFinite(p.p) && Number.isFinite(p.t)),
+        d.points.every((p) => p && Number.isFinite(p.p) && Number.isFinite(p.t)) &&
+        validPosition(d),
     ) &&
     Array.isArray(doc.views) &&
     doc.views.length === 2 &&
