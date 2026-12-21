@@ -2,7 +2,6 @@ import { clamp, DAY, HOUR, periods, type Drawing, type Period, type View } from 
 import { type ExchangeSnapshot, type History } from './exchange.ts'
 import { orderPrice } from './gateLayers.ts'
 import { finalOrder, type FinalExit } from './positionReview.ts'
-import type { GateStart } from './journalRange.ts'
 import { validMissed, type Missed } from './missed.ts'
 import { sizePlan, type RiskPlan } from './risk.ts'
 
@@ -32,9 +31,10 @@ export type JournalItem = {
   openedAt?: number
   closed?: History
   finalExit?: FinalExit
+  journalStart?: 'include' | 'after'
 }
 
-export type Book = { drawings: Drawing[]; items: JournalItem[]; gateStart?: GateStart }
+export type Book = { drawings: Drawing[]; items: JournalItem[] }
 export const emptyBook: Book = { drawings: [], items: [] }
 export const isTrade = (i: JournalItem) => !!i.observed || !!i.closed
 export const isPaperTrade = (i: JournalItem) =>
@@ -218,6 +218,7 @@ export function pendingNotes(base: JournalItem[], local: JournalItem[]) {
       saved.has(i.id) ||
       !isTrade(i) ||
       i.paper ||
+      i.journalStart ||
       i.planId ||
       i.title ||
       i.tags?.length ||
@@ -279,6 +280,8 @@ export function isItem(v: JournalItem) {
       v.observed !== undefined || v.openedAt !== undefined || !validMissed(v.missed, v.snapshot))) return false
   if (v.adherence !== undefined && !['지켰다', '일부 변경', '이탈'].includes(v.adherence)) return false
   if (v.paper !== undefined && typeof v.paper !== 'boolean') return false
+  if (v.journalStart !== undefined &&
+      (!v.closed || v.paper || (v.journalStart !== 'include' && v.journalStart !== 'after'))) return false
   if (v.archived !== undefined && typeof v.archived !== 'boolean') return false
   const timestamp = (n: number) => Number.isSafeInteger(n) && n >= 0 && n < 1e14
   const number = (n: unknown) => n == null || Number.isFinite(n)

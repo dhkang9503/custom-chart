@@ -107,7 +107,7 @@ import { shared, personalDrawings, useWorkspace, type Workspace } from './worksp
 
 import { gateHistory } from './journalRange.ts'
 import { useJournal } from './useJournal.ts'
-import { JournalPanel, JournalBar, useJournalPage, type Replay } from './JournalPanel.tsx'
+import { JournalPanel, JournalBar, JournalRangeSettings, useJournalPage, type Replay } from './JournalPanel.tsx'
 import { PositionEditor, type PlanNotes } from './PositionEditor.tsx'
 import { newPositionRisk, rememberPreferences, type Preferences } from './positionDefaults.ts'
 import { addPositionPoint, dragPosition, positionPlan, positionStepError, positionLabels, settingsOf, validPosition } from './position.ts'
@@ -1548,6 +1548,7 @@ export default function App() {
                 <button className="option" onClick={() => { cancel(); manage(true) }}>
                   <Layers/><span>작도 관리<small>표시 · 개별 잠금 · 박스 편집 · 삭제</small></span><ChevronRight/>
                 </button>
+                <JournalRangeSettings key={JSON.stringify(book.range.start)} journal={book} />
                 <VolumeControls layers={volumeLayers} settings />
                 <button className="option" onClick={() => patch({ percent: !doc.percent })}>
                   <Percent />

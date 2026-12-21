@@ -240,23 +240,23 @@ function JournalGroup({
   )
 }
 
-function RangePicker({ journal: j, clearFilter }: { journal: Journal; clearFilter: () => void }) {
+export function JournalRangeSettings({ journal: j }: { journal: Journal }) {
   const { trades, first, start } = j.range
   const [open, expand] = useState(false)
-  const [id, select] = useState(start?.id ?? '')
-  const [include, setInclude] = useState(start?.include ?? true)
+  const [id, select] = useState('')
+  const [include, setInclude] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  if (!trades.length) return null
+  if (!trades.length && !start) return null
   const anchor = trades.findIndex(i => i.id === id)
-  const selected = !id ? trades : trades.slice(0, anchor + Number(include))
+  const selected = id ? trades.slice(0, anchor + Number(include)) : trades
   const pnl = selected.reduce((sum, i) => sum + i.closed.pnl, 0)
   const caption = !start ? '전체 기간' : first
     ? localStamp(startAt(first)) + ' ' + sideName(first.side) + '부터'
-    : localStamp(trades[0].closed.at) + ' 종료 이후'
+    : '다음 종료 거래부터'
   function toggle() {
-    select(start?.id ?? '')
-    setInclude(start?.include ?? true)
+    select(first?.id ?? '')
+    setInclude(true)
     setError('')
     expand(!open)
   }
@@ -265,20 +265,19 @@ function RangePicker({ journal: j, clearFilter }: { journal: Journal; clearFilte
     const message = await j.setGateStart(id ? { id, include } : undefined)
     setSaving(false)
     if (message) return setError(message)
-    clearFilter()
     expand(false)
   }
   return (
-    <div className="j-range">
+    <div className="j-side j-range">
       <button className="j-range-toggle" aria-expanded={open} disabled={saving} onClick={toggle}>
-        <CalendarRange size={15}/>집계 시작
+        <CalendarRange size={15}/>매매일지 집계 시작
         <b>{caption}</b><ChevronDown size={14}/>
       </button>
       {open && <div className="j-range-form">
         <label>기준 거래 · 종료 시각 (KST)
           <select aria-label="기준 거래" value={id} disabled={saving}
             onChange={e => { select(e.target.value); setError('') }}>
-            <option value="">전체 기간</option>
+            <option value="">{start ? '전체 기간으로 복원' : '전체 기간'}</option>
             {trades.map(i => (
               <option key={i.id} value={i.id}>
                 {localStamp(i.closed.at)} · {sideName(i.side)} · {amount(i.closed.pnl)} USDT
@@ -290,10 +289,10 @@ function RangePicker({ journal: j, clearFilter }: { journal: Journal; clearFilte
           <button aria-pressed={include} disabled={saving} onClick={() => setInclude(true)}>이 거래부터</button>
           <button aria-pressed={!include} disabled={saving} onClick={() => setInclude(false)}>다음 거래부터</button>
         </div>}
-        <div className="j-row" aria-live="polite">
+        {(!start || id) && <div className="j-row" aria-live="polite">
           <span>종료 {selected.length}건</span>
           <b className={tone(pnl)}>{amount(pnl)} USDT</b>
-        </div>
+        </div>}
         <small>이전 거래는 일지와 통계, 차트 체결 표시, Gate 내역에서 숨겨요. 전체 기간을 선택하면 다시 보여요.{j.shared && ' 연결 기기에 함께 적용돼요.'}</small>
         {error && <small role="alert">{error}</small>}
         <div className="j-row">
@@ -463,7 +462,6 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
               </JournalGroup>
               <button className="j-primary" onClick={()=>drawPosition()}><ChartNoAxesCombined/>포지션 작도</button>
             </> : <>
-            {!s.paper && <RangePicker journal={j} key={JSON.stringify(j.range.start)} clearFilter={() => s.filterBy('')} />}
             <Stats items={completed} all={items} state={s} importIssue={j.importIssue} />
             <JournalGroup title={(activeFilter || '전체') + ' 종료 내역'}>
               {completed.filter((i) => !activeFilter || tagsOf(i, items).includes(activeFilter)).map(row)}
