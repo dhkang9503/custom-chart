@@ -5,6 +5,7 @@ import type { Levels } from './risk.ts'
 
 type Key = keyof Levels
 export type Guides = {
+  positionId?: string
   levels: Partial<Levels>
   labels?: Partial<Record<Key, string>>
   points?: TradePoint[]
@@ -18,11 +19,13 @@ const styles = {
 
 export function TradeOverlay({
   guides,
+  positionLabels,
   co,
   bars,
   step,
 }: {
   guides: Guides
+  positionLabels?: {i:number}[]
   co: Coords
   bars: Candle[]
   step: number
@@ -33,6 +36,9 @@ export function TradeOverlay({
   const marks = tradeMarks(points, bars, co, step)
   const items = (Object.keys(styles) as Key[])
     .flatMap((key) => {
+      // A saved position already labels visible levels. Fall back to the
+      // edge indicators when it is hidden, outside the replay, or clipped.
+      if (positionLabels?.some(l=>l.i === ['entry','target','stop'].indexOf(key))) return []
       const p = levels[key]
       return p && Number.isFinite(p) && p > 0 ? [{ key, p, y: co.y(p) }] : []
     })

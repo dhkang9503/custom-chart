@@ -1,7 +1,8 @@
-import { clamp, HOUR, periods, type Drawing, type Period, type View } from './model.ts'
+import { clamp, DAY, HOUR, periods, type Drawing, type Period, type View } from './model.ts'
 import { type ExchangeSnapshot, type History } from './exchange.ts'
 import { orderPrice } from './gateLayers.ts'
 import { finalOrder, type FinalExit } from './positionReview.ts'
+import { validMissed, type Missed } from './missed.ts'
 import { sizePlan, type RiskPlan } from './risk.ts'
 
 export type Stage = 'entry' | 'holding' | 'exit'
@@ -24,6 +25,7 @@ export type JournalItem = {
   planId?: string
   paper?: boolean
   archived?: boolean
+  missed?: Missed
   // Gate first observation and final summary are kept apart from editable notes.
   observed?: { at: number; entry: number; quantity: number; stop?: number; target?: number }
   openedAt?: number
@@ -36,7 +38,7 @@ export const emptyBook: Book = { drawings: [], items: [] }
 export const isTrade = (i: JournalItem) => !!i.observed || !!i.closed
 export const isPaperTrade = (i: JournalItem) =>
   i.paper === true && !!i.plan && !i.observed && (!i.closed || i.closed.id === i.id)
-export const startAt = (i: JournalItem) => i.openedAt || i.closed?.openedAt || i.created
+export const startAt = (i: JournalItem) => i.missed?.since || i.missed?.at || i.openedAt || i.closed?.openedAt || i.created
 export const planOf = (i: JournalItem, items: JournalItem[]) => items.find((p) => p.id === i.planId) ?? i
 export const sideName = (s: JournalItem['side']) => (s === 'LONG' ? '롱' : '숏')
 export const stages = { entry: '진입', holding: '보유', exit: '종료' }
@@ -71,7 +73,11 @@ export function journalView(step: number, at = Date.now(), width = 1000): View {
 }
 
 export function phaseTime(item: JournalItem, phase: Stage, now = Date.now(), holdAt?: number) {
-  const end = item.closed?.at ?? now
+  if (item.missed && phase === 'holding') {
+    const end = Math.min(now, item.missed.at + DAY)
+    return holdAt ? clamp(holdAt, item.missed.at, end) : end
+  }
+  const end = item.missed?.at ?? item.closed?.at ?? now
   const start = Math.min(startAt(item), end)
   if (phase === 'entry') return start
   if (phase === 'exit') return end
@@ -268,6 +274,8 @@ export function isItem(v: JournalItem) {
   )
     return false
   if (v.plan !== undefined && (!v.plan || sizePlan(v.plan).side !== v.side)) return false
+  if (v.missed !== undefined && (!v.plan || v.planId !== undefined || v.paper || v.closed !== undefined ||
+      v.observed !== undefined || v.openedAt !== undefined || !validMissed(v.missed, v.snapshot))) return false
   if (v.adherence !== undefined && !['지켰다', '일부 변경', '이탈'].includes(v.adherence)) return false
   if (v.paper !== undefined && typeof v.paper !== 'boolean') return false
   if (v.archived !== undefined && typeof v.archived !== 'boolean') return false

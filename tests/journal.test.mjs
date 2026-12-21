@@ -310,3 +310,23 @@ test('two linked devices round-trip position drawings and a separate saved plan'
   assert.equal((await send('save', { revision: 1, drawings })).status, 200)
   assert.deepEqual((await (await send('read', { key })).json()).drawings, drawings)
 })
+
+test('unfilled reviews stay in the shared journal after the original position is removed', async () => {
+  const { send } = journalRoom()
+  await send('create')
+  const { entry, target, stop, ...risk } = plan
+  const position = {
+    id: 'position', tool: 'position', side: 1, risk,
+    points: [entry, target, stop].map((p, index) => ({ t: 1000 * index, p })),
+  }
+  const item = {
+    ...draft, snapshot: [position], archived: true,
+    missed: { kind: '폐기', at: 12600000, reason: '조건 무효화' },
+  }
+  const save = (revision, drawings, changes) => send('journalSave', { revision, drawings, changes })
+  assert.equal((await save(0, [position], [item])).status, 200)
+  assert.equal((await save(1, [], [])).status, 200)
+  assert.equal((await save(2, [], [{ ...item, paper: true }])).status, 400)
+  assert.equal((await save(1, [], [{ ...item, title: 'stale' }])).status, 409)
+  assert.deepEqual(await (await send('journalRead')).json(), { revision: 2, drawings: [], items: [item] })
+})

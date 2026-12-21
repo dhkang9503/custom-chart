@@ -6,3 +6,4 @@ import './scenario.css'
 createRoot(document.getElementById('root')!).render(<App />)
 import './journal.css'
 import './position.css'
+import './missed.css'

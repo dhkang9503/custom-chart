@@ -34,6 +34,20 @@ async function get(url: string, signal: AbortSignal): Promise<Row[]> {
   if (!Array.isArray(rows)) throw Error('Invalid response')
   return rows
 }
+// Journal comparisons use the same BTCUSDT feed, independently of chart zoom.
+// Do not send plan prices, notes or account information to the market feed.
+export async function reviewMinutes(from: number, to: number, signal: AbortSignal) {
+  const step = 60000
+  const candles: Candle[] = []
+  for (let t = from; t < to; t += 1500 * step) {
+    const end = Math.min(t + 1500 * step, to)
+    const rows = await get(api.replace('interval=1h','interval=1m') +
+      '&limit=1500&startTime=' + t + '&endTime=' + (end-1), signal)
+    for (const row of rows) candles.push(parse(row, step))
+  }
+  return candles
+}
+
 export function useMarket(retry: number) {
   const [feed, setFeed] = useState<Feed>({ data: [], status: 'loading', lastUpdate: 0 })
   useEffect(() => {
