@@ -109,7 +109,7 @@ import { useJournal } from './useJournal.ts'
 import { JournalPanel, JournalBar, useJournalPage, type Replay } from './JournalPanel.tsx'
 import { PositionEditor, type PlanNotes } from './PositionEditor.tsx'
 import { newPositionRisk, rememberPreferences, type Preferences } from './positionDefaults.ts'
-import { positionPlan, positionStepError, positionLabels, settingsOf, tick, validPosition } from './position.ts'
+import { dragPosition, positionPlan, positionStepError, positionLabels, settingsOf, tick, validPosition } from './position.ts'
 import { PositionSummary } from './PositionTags.tsx'
 import { journalView, phaseTime, type JournalItem } from './journal.ts'
 import { replayBars } from './replay.ts'
@@ -232,7 +232,9 @@ export default function App() {
   const placing = !!picker || configuring || tool !== 'pointer'
   const handlePreview =
     active && !doc.locked && cursor?.side === active.side && cursor.handle !== undefined
-      ? { ...active, points: active.points.with(cursor.handle, cursor.point) }
+      ? active.tool === 'position'
+        ? dragPosition(active, cursor.handle, cursor.point.p - active.points[cursor.handle].p, 0)
+        : { ...active, points: active.points.with(cursor.handle, cursor.point) }
       : undefined
   const expected: Side = setup && setup.points[0].length === setup.count ? 1 : 0
   const range = mode === 'map' ? doc.anchorRange : undefined
@@ -491,6 +493,7 @@ export default function App() {
     const view = journalView(step,Date.now(),window.innerWidth)
     if (!plan) {
       if (replay) patch({views:[views[0],view]})
+      else if (cursor?.touch && !handlePreview) setCursor(cursor)
       setTool('position')
       return
     }
@@ -679,7 +682,7 @@ export default function App() {
         const { risk, notice } = newPositionRisk(exchange.data?.account)
         if (notice) notify(notice)
         d.risk = risk
-      } else if (d.points.length === 2 && message.includes('손절가')) setMessage('')
+      } else setMessage('')
     }
     const next = { ...d, points: [...d.points, point] }
     if (next.points.length === pointCount[tool]) {
@@ -701,6 +704,7 @@ export default function App() {
   function confirmCursor() {
     if (!cursor?.touch) return
     if (handlePreview) {
+      if (!validPosition(handlePreview)) return notify('진입가가 익절가와 손절가 사이에 오도록 조정해 주세요.')
       edit(handlePreview)
       setCursor(undefined)
       return
@@ -798,7 +802,6 @@ export default function App() {
         band={band && band.owner === active && active?.side===side && !handlePreview ? band : undefined}
         selected={selected}
         placing={placing}
-        placingPosition={tool==='position'}
         onPositionPreview={setDragged}
         locked={doc.locked || !!replay || (journal && !book.ready)}
         lockedIds={locked.values}
@@ -831,10 +834,9 @@ export default function App() {
       notify('작도 잠금을 먼저 해제해주세요.')
       return
     }
-    if (next==='position' && !dock.wide) showJournal(false)
     if (next !== tool) {
       setTool(next)
-      if (next !== 'position' && next !== 'pointer' && cursor?.touch && !handlePreview) setCursor(cursor)
+      if (next !== 'pointer' && cursor?.touch && !handlePreview) setCursor(cursor)
     }
   }
   function magnetMenu(value: MagnetMode) {
@@ -1069,7 +1071,7 @@ export default function App() {
         </button>
       )}
       {active?.tool==='position' && !doc.locked && !replay &&
-        <PositionSummary drawing={dragged?.id===active.id ? dragged : active} />}
+        <PositionSummary drawing={handlePreview ?? (dragged?.id === active.id ? dragged : active)} />}
       <footer>
         {picker ? (
           <div className="context tip sc-picker">

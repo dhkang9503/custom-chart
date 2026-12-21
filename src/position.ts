@@ -73,6 +73,13 @@ export function positionStepError(points: Point[]) {
       : '숏 손절가는 진입가 위에 찍어 주세요.'
 }
 
+// A touch crosshair remains on the last confirmed price. Do not render
+// a second level until the next price is a valid preview.
+export function previewPosition(d: Drawing, point: Point): Drawing {
+  const points = [...d.points, { ...point, p: tick(point.p) }]
+  return positionStepError(points) ? d : { ...d, points }
+}
+
 // Price drags only change price. Dragging a label that's offset from a tight
 // stop uses the delta from pointer-down so the line doesn't jump to the finger.
 export function dragPosition(d: Drawing, index: number, dp: number, dt: number): Drawing {

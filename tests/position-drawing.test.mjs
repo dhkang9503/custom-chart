@@ -8,6 +8,7 @@ import {
   positionPlan,
   positionShapes,
   positionStepError,
+  previewPosition,
   validPosition,
   withPlan,
 } from '../src/position.ts'
@@ -42,6 +43,21 @@ const coords = {
   xy: ({ t, p }) => ({ x: t, y: 200 - (p - 50000) / 2 }),
   y: (p) => 200 - (p - 50000) / 2,
 }
+
+test('the touch crosshair can stay in place after confirmation without duplicating levels', () => {
+  for (const d of [long, short]) {
+    const [entry, target, stop] = d.points
+    const first = { ...d, points: [entry] }
+    assert.equal(previewPosition(first, { ...entry, p: entry.p + 0.03 }), first)
+    const second = previewPosition(first, target)
+    assert.deepEqual(second.points, [entry, target])
+    assert.equal(previewPosition(second, target), second)
+    assert.equal(previewPosition(second, entry), second)
+    assert.deepEqual(previewPosition(second, stop), d)
+    assert.equal(first.points.length, 1)
+    assert.equal(second.points.length, 2)
+  }
+})
 
 test('entry, target and stop resolve direction on either side and allow a retry of just the last price', () => {
   for (const d of [long, short]) {

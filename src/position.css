@@ -225,6 +225,7 @@
   }
 }
 @container charts (max-width: 430px) {
+  footer .tip:has([aria-label='이전 가격']) ~ .undo,
   footer .position-actions ~ .undo {
     display: none;
   }
