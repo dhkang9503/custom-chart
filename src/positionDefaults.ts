@@ -6,7 +6,7 @@ export type Account = ExchangeSnapshot['account']
 const key = 'risk.v1.' + (isActive() ? getMember()?.room : 'personal')
 export const decimal = (v: string) => (v.trim() ? Number(v.replaceAll(',', '')) : NaN)
 const fallback = {
-  risk: '5',
+  risk: String(baseRisk.budget),
   unit: 'USDT',
   leverage: '10',
   entryRate: '0.05',
@@ -67,18 +67,23 @@ export function newPositionRisk(account?: Account) {
   const values = readPreferences()
   const balance = isActive() && !values.manual ? account?.balance : decimal(values.balance)
 
-  const risk = riskSettings(values, balance)
+  // The former calculator saved an empty limit even when it had never been used.
+  // An empty percentage is also an unset limit, never the default dollar amount in percent.
+  const risk = riskSettings(
+    values.risk.trim() ? values : { ...values, risk: fallback.risk, unit: 'USDT' },
+    balance,
+  )
   if (validSettings(risk)) return { risk }
   // A missing balance must not leave a device stuck in percentage mode.
   // Use a visible fixed limit until the user can edit the drawing.
   const fixed = settingsOf(risk)
   fixed.budget = values.lastBudget || baseRisk.budget
-  const fallback = validSettings(fixed) ? fixed : baseRisk
+  const resolved = validSettings(fixed) ? fixed : baseRisk
+  const reason = values.unit === '%' && !(balance && balance > 0)
+    ? '잔고 비율을 계산할 수 없어'
+    : '저장된 설정이 유효하지 않아'
   return {
-    risk: fallback,
-    notice:
-      '설정이나 잔고를 확인할 수 없어 한도를 ' +
-      +fallback.budget.toFixed(4) +
-      ' USDT로 표시해요. 포지션 설정에서 변경할 수 있어요.',
+    risk: resolved,
+    notice: `${reason} 손실 한도를 ${+resolved.budget.toFixed(4)} USDT로 표시해요. 포지션 설정에서 변경할 수 있어요.`,
   }
 }
