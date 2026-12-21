@@ -4,25 +4,34 @@ import { startAt, type JournalItem } from './journal.ts'
 // Select a real, closed position, never a row number, local day or rounded PnL.
 export type GateStart = { id: string; include: boolean }
 
-export function validGateStart(value: unknown): value is GateStart {
-  if (!value || typeof value !== 'object') return false
-  const v = value as GateStart
-  return typeof v.id === 'string' && /^[a-zA-Z0-9_-]{1,90}$/.test(v.id) &&
-    typeof v.include === 'boolean' && Object.keys(v).length === 2
+// Use the same revision-checked journal patch as notes. Only the selected
+// position and the previous marker can change. A switch is one transaction.
+export function setJournalStart(items: JournalItem[], start?: GateStart) {
+  if (start && !items.some(i => i.id === start.id && i.closed && !i.paper)) return
+  return items.map(i => {
+    const mode = i.id === start?.id ? (start.include ? 'include' : 'after') : undefined
+    if (i.journalStart === mode) return i
+    const copy = { ...i }
+    if (mode) copy.journalStart = mode
+    else delete copy.journalStart
+    return copy
+  })
 }
 
 type ClosedTrade = JournalItem & { closed: History }
 const byClose = (a: History, b: History) =>
   a.at - b.at || (a.openedAt || 0) - (b.openedAt || 0) || a.id.localeCompare(b.id)
 
-export function journalRange(items: JournalItem[], start?: GateStart) {
+export function journalRange(items: JournalItem[]) {
   const trades = items.filter((i): i is ClosedTrade => !!i.closed && !i.paper)
     .sort((a,b) => byClose(b.closed, a.closed))
-  const anchor = start && trades.find(i => i.id === start.id)
+  const anchor = trades.find(i => i.journalStart)
   if (!anchor) return { items, trades, start: undefined, first: undefined, boundary: undefined }
 
-  const includes = (h: History) => byClose(h, anchor.closed) >= (start.include ? 0 : 1)
-  const first = trades.filter(i => includes(i.closed)).at(-1)
+  const start = { id: anchor.id, include: anchor.journalStart === 'include' }
+  const includes = (h: History) => start.include ? byClose(h, anchor.closed) >= 0 : byClose(h, anchor.closed) > 0
+  const visible = trades.filter(i => includes(i.closed))
+  const first = visible.at(-1)
   const lastHidden = trades.find(i => !includes(i.closed))
   // Preserve the opening fills, even if the previous exit was in the same second.
   const from = first?.closed.openedAt || first?.openedAt ||
@@ -37,7 +46,7 @@ export function journalRange(items: JournalItem[], start?: GateStart) {
     }
   }
   return {
-    items: items.filter(i => !excluded.has(i.id)), trades, first, start,
+    items: items.filter(i => !excluded.has(i.id)), trades: visible, first, start,
     boundary: { includes, from, lastClose: lastHidden?.closed.at },
   }
 }

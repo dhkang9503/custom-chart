@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getMember, postRoom, reconcile } from './room.ts'
 import { defaults, shared, validate, type Workspace } from './workspace.ts'
-import { journalRange, validGateStart, type GateStart } from './journalRange.ts'
+import { journalRange, setJournalStart, type GateStart } from './journalRange.ts'
 import { periods } from './model.ts'
 import {
   emptyBook,
@@ -28,11 +28,7 @@ function initial() {
     if (validate(stored.doc)) doc = stored.doc
     else doc.period = '15m'
     if (!shared && Array.isArray(stored.items))
-      book = {
-        drawings: doc.drawings,
-        items: stored.items.filter(isItem),
-        gateStart: validGateStart(stored.gateStart) ? stored.gateStart : undefined,
-      }
+      book = { drawings: doc.drawings, items: stored.items.filter(isItem) }
   } catch {
     /* An unavailable device store is reported on save. */
   }
@@ -60,7 +56,7 @@ function batch(base: Saved, next: Book) {
 export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
   const [start] = useState(initial)
   const [book, display] = useState(start.book)
-  const range = useMemo(() => journalRange(book.items, book.gateStart), [book.items, book.gateStart])
+  const range = useMemo(() => journalRange(book.items), [book.items])
   const [view, setView] = useState(start.doc)
   const [status, setStatus] = useState(shared ? '공유 연결 중' : '기기 저장')
   const [epoch, setEpoch] = useState(0)
@@ -92,30 +88,33 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
     const i = current.items.findIndex((v) => v.id === item.id)
     put({ ...current, items: i < 0 ? [item, ...current.items] : current.items.with(i, item) })
   }
-  async function setGateStart(gateStart?: GateStart) {
-    const saved = base.current
+  async function setGateStart(start?: GateStart) {
+    const current = latest.current
+    const items = setJournalStart(current.items, start)
+    if (!items) return '기준 거래를 다시 확인해 주세요.'
     if (!shared) {
-      put({ ...latest.current, gateStart })
+      put({ ...current, items })
       return
     }
+    const saved = base.current
+    const changes = items.filter((item, index) => item !== current.items[index])
+    if (!changes.length) return
     if (!member || !ready || blocked.current || busy.current ||
-      (gateStart && !saved.items.some(i => i.id === gateStart.id && i.closed && !i.paper)))
+        changes.some(i => !same(current.items.find(c => c.id === i.id), saved.items.find(s => s.id === i.id))))
       return '공유 저장이 끝나면 다시 시도해 주세요.'
     busy.current = true
     try {
-      const response = await postRoom(member, 'journalSetStart', {
-        revision: saved.revision, gateStart: gateStart ?? null,
-      })
+      const response = await postRoom(member, 'journalSave', { revision: saved.revision, changes })
       const result = await response.json()
       if (response.status === 409) {
         accept(result)
-        return '다른 기기에서 일지가 바뀌었어요. 기준 거래를 다시 확인해 주세요.'
+        return '다른 기기에서 일지가 바뀌었어요. 시작 거래를 다시 확인해 주세요.'
       }
-      if (!response.ok || result.revision !== saved.revision + 1 || !same(result.gateStart, gateStart ?? null))
-        throw Error()
-      accept({ ...saved, revision: result.revision, gateStart })
+      if (!response.ok || result.revision !== saved.revision + 1) throw Error()
+      const updated = saved.items.map(i => changes.find(c => c.id === i.id) ?? i)
+      accept({ ...saved, revision: result.revision, items: updated })
     } catch {
-      return '집계 시작 변경을 확인하지 못했어요. 공유 상태를 확인해 주세요.'
+      return '집계 시작을 저장하지 못했어요. 공유 상태를 확인해 주세요.'
     } finally {
       busy.current = false
     }
@@ -157,7 +156,7 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
         JSON.stringify(
           shared
             ? { doc: { ...view, drawings: [] } }
-            : { doc: { ...view, drawings: book.drawings }, items: book.items, gateStart: book.gateStart },
+            : { doc: { ...view, drawings: book.drawings }, items: book.items },
         ),
       )
     } catch {
@@ -180,7 +179,7 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
     setConflict(false)
     base.current = remote
     if (!same(drawings, cur.drawings)) setEpoch((e) => e + 1)
-    latest.current = { drawings, items, gateStart: remote.gateStart }
+    latest.current = { drawings, items }
     display(latest.current)
     setStatus(
       same(items, remote.items) && same(drawings, remote.drawings) ? '공유 저장 완료' : '공유 저장 대기',
@@ -214,7 +213,7 @@ export function useJournal(active: boolean, exchange?: ExchangeSnapshot) {
       else if (send) {
         const map = new Map(base.current.items.map((i) => [i.id, i]))
         for (const c of changes) map.set(c.id, c)
-        base.current = { ...base.current, revision: result.revision, items: [...map.values()], drawings: current.drawings }
+        base.current = { revision: result.revision, items: [...map.values()], drawings: current.drawings }
         const remaining = batch(base.current, latest.current)
         if (remaining.changes.length || remaining.drawings) window.setTimeout(sync, 100)
         else setStatus('공유 저장 완료')
