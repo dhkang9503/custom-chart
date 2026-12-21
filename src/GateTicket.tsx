@@ -4,7 +4,7 @@ import type { ExchangeSnapshot } from './exchange.ts'
 import { price, type Drawing, type Period } from './model.ts'
 import { positionPlan } from './position.ts'
 import { getMember } from './room.ts'
-import { samePlan, sizeTicket, ticketErrors, type ChartTicket } from './ticket.ts'
+import { samePlan, sizeTicket, ticketErrors, ticketVersion, type ChartTicket } from './ticket.ts'
 import './ticket.css'
 
 export type TicketSelection = {
@@ -14,7 +14,6 @@ export type TicketSelection = {
   journal: boolean
 }
 type Action = 'place' | 'replace' | 'cancel'
-const labels = { place: '지정가 주문', replace: '취소 후 재주문', cancel: '잔량 취소' }
 const states = {
   pending: '접수 확인 중',
   unknown: '상태 미확인',
@@ -46,9 +45,7 @@ export function GateTicket({
   reload: () => void
 }) {
   const modal = useRef<HTMLDialogElement>(null)
-  const pass = useRef<HTMLInputElement>(null)
   const pending = useRef(false)
-  const [action, confirm] = useState<Action>()
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<{ text: string; ok: boolean }>()
   useLayoutEffect(() => {
@@ -63,7 +60,7 @@ export function GateTicket({
   const changed = !!old && !!revised && !samePlan(old.plan, revised)
   const canCancel = !!old && (old.status === 'open' || old.status === 'partial')
   const canEdit = changed && old?.status === 'open' && !old.filled
-  const plan = action === 'cancel' || (old && !canEdit) ? old!.plan : revised!
+  const plan = old && !canEdit ? old.plan : revised!
   const r = sizeTicket(plan)
   const side = plan.entry > plan.stop ? '롱' : '숏'
   const gate = data?.gatePrice
@@ -90,7 +87,7 @@ export function GateTicket({
             ? ticketErrors.position
             : data.orders.some((o) => o.id !== old?.orderId)
               ? ticketErrors.existing
-              : old && (old.plan.entry > old.plan.stop) !== (plan.entry > plan.stop)
+              : old && old.plan.entry > old.plan.stop !== plan.entry > plan.stop
                 ? '주문 방향은 변경할 수 없어요.'
                 : data.gateLeverage !== plan.leverage
                   ? ticketErrors.leverage
@@ -100,21 +97,24 @@ export function GateTicket({
                       ? ticketErrors.crossed
                       : ''
   const disabled = !fresh(data) || stale || busy
-  const block = stale ? ticketErrors.changed : action !== 'cancel' && (!old || canEdit) ? editError : ''
-  async function submit() {
-    if (!action || pending.current || disabled || !fresh(data) || block || result) return
-    const member = getMember()
-    const password = pass.current?.value
-    if (!member || !password || password.length < 16) return pass.current?.reportValidity()
-    if (action === 'cancel' ? !canCancel : 'error' in r || (action === 'replace' ? !canEdit : !!old))
+  const block = stale ? ticketErrors.changed : !old || canEdit ? editError : ''
+  async function submit(action: Action) {
+    if (pending.current || disabled || !fresh(data) || result) return
+    if (
+      action === 'cancel'
+        ? !canCancel
+        : !!block || 'error' in r || (action === 'replace' ? !canEdit : !!old)
+    )
       return
+    const member = getMember()
+    if (!member) return setResult({ text: ticketErrors.denied, ok: false })
     const ticket = {
+      version: ticketVersion,
       action,
       requestId: crypto.randomUUID().replaceAll('-', ''),
       at: Date.now(),
       drawingId: id,
       orderId: old?.orderId,
-      password,
       ...(action !== 'cancel' &&
         !('error' in r) && {
           desk: journal ? 'journal' : 'cycle',
@@ -126,7 +126,6 @@ export function GateTicket({
     }
     pending.current = true
     setBusy(true)
-    if (pass.current) pass.current.value = ''
     try {
       const res = await fetch('/api/exchange/ticket', {
         method: 'POST',
@@ -178,7 +177,7 @@ export function GateTicket({
       <div className="gt-head">
         <div>
           <small>Gate · BTC_USDT 무기한</small>
-          <h2>{action ? labels[action] + ' 확인' : old ? 'Gate 주문 관리' : 'Gate 주문 확인'}</h2>
+          <h2>{old ? 'Gate 주문 관리' : 'Gate 주문 확인'}</h2>
         </div>
         <button aria-label="Gate 주문 새로고침" disabled={busy} onClick={reload}>
           <RefreshCw />
@@ -200,14 +199,14 @@ export function GateTicket({
               {states[old.status]} · {old.filled.toFixed(4)} / {old.quantity.toFixed(4)} BTC
             </b>
             {old.orderId && <div>주문 #{old.orderId}</div>}
-            {canEdit && action !== 'cancel' && (
+            {canEdit && (
               <div>
                 기존 진입 {price(old.plan.entry)} · SL {price(old.plan.stop)} · TP{' '}
                 {price(old.plan.target)}
               </div>
             )}
             {canCancel && !changed && drawing && (
-              <div>차트에서 가격을 옮긴 뒤 여기서 변경을 확정하세요.</div>
+              <div>차트에서 가격을 옮긴 뒤 여기서 재주문할 수 있어요.</div>
             )}
             {old.status === 'partial' && <div>체결분은 유지하고 미체결 잔량만 취소할 수 있어요.</div>}
             {old.protected !== undefined && (
@@ -222,7 +221,7 @@ export function GateTicket({
         <section className="gt-levels">
           <div>
             <strong>
-              {side} {plan.leverage}× · {canEdit && action !== 'cancel' ? '변경안' : '지정가'}
+              {side} {plan.leverage}× · {canEdit ? '변경안' : '지정가'}
             </strong>
             <b>{!('error' in r) && '손익비 1 : ' + price(r.netR, 2)}</b>
           </div>
@@ -307,69 +306,48 @@ export function GateTicket({
                         ' 주문 서명 설정 필요'
                       : 'EC2·Worker 주문 서명 불일치'}
                 </div>
-                <div>
-                  주문 스위치 {setup.enabled ? '켜짐' : '꺼짐'} · 확인 비밀번호{' '}
-                  {setup.password ? '설정됨' : '미설정'}
-                </div>
+                <div>주문 스위치 {setup.enabled ? '켜짐' : '꺼짐'}</div>
               </>
             )}
           </div>
         ) : (
           <>
             {block && <p className="gt-warn">{block}</p>}
-            {action && (
-              <div className="gt-confirm">
-                <p>
-                  {action === 'replace'
-                    ? '기존 주문을 먼저 취소해요. 재주문이 실패하면 기존 주문은 복구되지 않아요.'
-                    : action === 'cancel'
-                      ? '위 주문의 남은 진입 수량만 취소해요. 체결분은 유지돼요.'
-                      : '실제 Gate 계좌로 진입과 TP·SL을 함께 전송해요.'}
-                </p>
-                <label>
-                  주문 확인 비밀번호
-                  <input
-                    ref={pass}
-                    type="password"
-                    required
-                    minLength={16}
-                    maxLength={128}
-                    autoComplete="off"
-                    placeholder="주문 전용 비밀번호"
-                  />
-                </label>
-              </div>
+            {!old && !block && (
+              <p className="gt-note">실주문을 누르면 지정가 진입과 TP·SL을 Gate에 바로 전송해요.</p>
+            )}
+            {canEdit && !block && (
+              <p className="gt-warn">
+                기존 주문을 먼저 취소해요. 재주문이 실패하면 기존 주문은 복구되지 않아요.
+              </p>
             )}
           </>
         )}
       </div>
       <div className="gt-buttons">
-        <button onClick={action && !result ? () => confirm(undefined) : dismiss} disabled={busy}>
-          {action && !result ? '뒤로' : '닫기'}
+        <button type="button" onClick={dismiss} disabled={busy}>
+          닫기
         </button>
-        {!result &&
-          (action ? (
-            <button className="gt-final" disabled={disabled || !!block} onClick={submit}>
-              {busy ? '처리 중…' : '실제 ' + labels[action] + ' 확정'}
-            </button>
-          ) : (
-            <>
-              {canCancel && (
-                <button disabled={disabled} className="gt-cancel" onClick={() => confirm('cancel')}>
-                  잔량 취소
-                </button>
-              )}
-              {(!old || canEdit) && (
-                <button
-                  className="gt-next"
-                  disabled={disabled || !!block}
-                  onClick={() => confirm(old ? 'replace' : 'place')}
-                >
-                  {old ? '변경 확인' : '주문 진행'}
-                </button>
-              )}
-            </>
-          ))}
+        {!result && canCancel && (
+          <button
+            type="button"
+            disabled={disabled}
+            className="gt-cancel"
+            onClick={() => void submit('cancel')}
+          >
+            잔량 취소
+          </button>
+        )}
+        {!result && (!old || canEdit) && (
+          <button
+            type="button"
+            className="gt-final"
+            disabled={disabled || !!block}
+            onClick={() => void submit(old ? 'replace' : 'place')}
+          >
+            {busy ? '처리 중…' : old ? '취소 후 재주문' : side + ' 실주문'}
+          </button>
+        )}
       </div>
     </dialog>
   )

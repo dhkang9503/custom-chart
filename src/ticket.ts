@@ -48,11 +48,11 @@ export function samePlan(a: RiskPlan, b: RiskPlan) {
   ).every((k) => a[k] === b[k])
 }
 
+export const ticketVersion = 2
+
 export const ticketErrors: Record<string, string> = {
   locked: '조회 전용이에요. 서버의 주문 설정을 확인해 주세요.',
   expired: '확인 시간이 지났어요. 최신 정보를 다시 확인해 주세요.',
-  auth: '주문 확인 비밀번호가 일치하지 않아요.',
-  limited: '입력 횟수를 초과했어요. 5분 후 다시 확인해 주세요.',
   stale: 'Gate 정보가 오래됐어요. 새로고침해 주세요.',
   invalid: '가격과 수량, 손실 한도를 확인해 주세요.',
   drawing: '공유 작도와 달라요. 저장이 끝난 뒤 다시 열어 주세요.',

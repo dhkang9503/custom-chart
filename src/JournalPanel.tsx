@@ -406,7 +406,7 @@ export function JournalPanel({ journal: j, state: s, gate, go, close, wide, rati
           <Detail key={item.id} {...{ item, j, s, gate, go, plans, drawPosition, editMissed }} />
         ) : page === 'plan' ? (
           <>
-            <JournalGroup title="현재 포지션" action={<small>Gate · {gate?.orderEnabled ? '주문 확인' : '조회 전용'}</small>}>
+            <JournalGroup title="현재 포지션" action={<small>Gate · {gate?.orderEnabled ? '실주문 사용' : '조회 전용'}</small>}>
               {live.map(row)}
               {!live.length && (
                 <p className="j-hint">

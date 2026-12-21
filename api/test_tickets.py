@@ -16,9 +16,8 @@ from ledger import Ledger
 from server import Service, application, order_config, setup_status, signature
 from tickets import Blocked, OrderGate, Tickets, size_ticket
 
-PASS = 'local-only-fixture'
 CONFIG = dict(GATE_API_KEY='fixture', GATE_API_SECRET='mock', PROXY_SECRET='p'*32,
-              TRADING_ENABLED='1', TRADE_SECRET='t'*32, GATE_ORDER_PASSWORD=PASS)
+              TRADING_ENABLED='1', TRADE_SECRET='t'*32)
 PLAN = dict(entry=45519, stop=45411, target=46853.4, leverage=10, budget=5,
             entryRate=0.05, exitRate=0.05, takerRate=0.05)
 
@@ -27,7 +26,7 @@ def request(plan=PLAN, **changes):
     cap, qty, _ = size_ticket(plan)
     return {**dict(action='place', drawingId='drawing1', requestId=secrets.token_hex(16),
                    at=int(time.time()*1000), period='1H', plan=plan, margin=cap,
-                   quantity=float(qty), password=PASS), **changes}
+                   quantity=float(qty), version=2), **changes}
 
 
 class LocalGate:
@@ -90,8 +89,8 @@ class TestTickets(unittest.IsolatedAsyncioTestCase):
         self.t.reconcile(self.snap, [], [])
 
     def test_disabled_and_legacy_keys(self):
-        for change in [dict(TRADING_ENABLED='0'), dict(GATE_ORDER_PASSWORD=''),
-                       dict(TRADE_SECRET='p'*32), dict(GATE_TRADE_KEY='incomplete')]:
+        for change in [dict(TRADING_ENABLED='0'), dict(TRADE_SECRET=''),
+                       dict(TRADE_SECRET='p'*32), dict(GATE_API_SECRET='t'*32), dict(GATE_TRADE_KEY='incomplete')]:
             self.assertIsNone(order_config(dict(CONFIG, **change)))
         self.assertEqual(order_config(CONFIG)[:2], ('fixture', 'mock'))
         self.assertEqual(order_config(dict(CONFIG, GATE_TRADE_KEY='two', GATE_TRADE_SECRET='sign'))[:2],
@@ -107,7 +106,7 @@ class TestTickets(unittest.IsolatedAsyncioTestCase):
                 size_ticket(dict(PLAN, **change))
 
     async def test_guardrails(self):
-        for data in (request(password='bad'), request(at=1), request(margin=148), request(quantity=.0325),
+        for data in (request(version=None), request(version=1), request(at=1), request(margin=148), request(quantity=.0325),
                      request(action='close'), request(action='cancel', orderId='42')):
             with self.assertRaises(Blocked):
                 await self.t.execute(data, '1234')
@@ -235,10 +234,16 @@ class TestTickets(unittest.IsolatedAsyncioTestCase):
             headers['X-Chart-Proof'] = signature('t'*32, stamp, nonce, 'GET', path)
             data = await (await client.get(path, headers=headers)).json()
             self.assertTrue(data['orderSetup']['paired'] and data['orderEnabled'])
-            self.assertNotIn(PASS, json.dumps(data))
+            self.assertEqual(data['orderSetup'], dict(server=True, paired=True, enabled=True, version=2))
+            self.assertNotIn(CONFIG['TRADE_SECRET'], json.dumps(data))
+            headers['X-Chart-Nonce'] = nonce = secrets.token_hex(16)
+            headers['X-Chart-Signature'] = signature('p'*32, stamp, nonce, 'GET', path)
+            # Stale proof must not be sufficient to enable orders.
+            data = await (await client.get(path, headers=headers)).json()
+            self.assertFalse(data['orderSetup']['paired'] or data['orderEnabled'])
 
     async def test_deployed_read_only_desk_has_quote_and_setup_flags(self):
-        cfg = dict(CONFIG, GATE_ORDER_PASSWORD='')
+        cfg = dict(CONFIG, TRADING_ENABLED='0')
         self.snap.update(gatePrice=45400, gateMode='CROSS', gateLeverage=10)
         service = Service(self.ledger, cfg['PROXY_SECRET'], 'https://local.invalid',
                           order_config(cfg), setup_status(cfg))
@@ -254,5 +259,5 @@ class TestTickets(unittest.IsolatedAsyncioTestCase):
             data = await (await client.get(path, headers=headers)).json()
             self.assertEqual(data['gatePrice'], 45400)
             self.assertTrue(data['orderSetup']['paired'])
-            self.assertFalse(data['orderSetup']['password'] or data['orderEnabled'])
+            self.assertFalse(data['orderSetup']['enabled'] or data['orderEnabled'])
             self.assertEqual((await client.post('/v1/ticket')).status, 404)

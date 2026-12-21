@@ -298,14 +298,15 @@ test('only confirmed, paired, saved position orders use the dedicated signing ke
   const plan = { entry:45519, stop:45411, target:46853.4, leverage:10, budget:5,
     entryRate:.05, exitRate:.05, takerRate:.05 }
   const ticket = { action:'place', requestId:id(), drawingId:'test1', desk:'journal', period:'5m',
-    password:'fixture-only-mock', at:Date.now(), quantity:.0322, margin:147, plan }
+    version:2, at:Date.now(), quantity:.0322, margin:147, plan }
   const send = (v = {}, k = key) =>
     worker.fetch(request('exchange/ticket',{ room, key:k, ticket:{...ticket,...v} }),env)
   assert.equal((await send()).status,403)
   env.TRADE_SECRET=id()+id()
   assert.equal((await send({},id())).status,403)
   assert.equal((await send({ action:'market' })).status,400)
-  assert.equal((await send({ password:'' })).status,400)
+  assert.equal((await send({ version:1 })).status,400)
+  assert.equal((await send({ version:undefined })).status,400)
   assert.equal((await send({ at:1 })).status,400)
   assert.equal((await send()).status,409)
   const {entry,stop,target,...risk} = plan
@@ -321,18 +322,20 @@ test('only confirmed, paired, saved position orders use the dedicated signing ke
     assert.equal(method,'POST')
     const raw = JSON.parse(body)
     assert.deepEqual(raw.plan, plan)
+    assert.equal(raw.version,2)
+    assert.equal('password' in raw,false)
     assert.equal(raw.quantity, .0322)
     assert.equal(raw.margin, 147)
     assert.equal(raw.method,undefined)
     assert.equal(raw.url,undefined)
     assert.equal(headers['X-Chart-Signature'],createHmac('sha256',env.TRADE_SECRET)
       .update([headers['X-Chart-Time'],headers['X-Chart-Nonce'],'POST','/v1/ticket',body].join('\n')).digest('hex'))
-    return Response.json({ result:'accepted',orderId:'1001',password:ticket.password })
+    return Response.json({ result:'accepted',orderId:'1001',other:'filtered' })
   }
   const res = await send({ method:'PUT',url:'https://invalid.invalid' })
   assert.deepEqual(await res.json(),{result:'accepted',orderId:'1001'})
   assert.equal(calls,1)
-  assert.equal(JSON.stringify([...data]).includes(ticket.password),false)
+  assert.equal(JSON.stringify([...data]).includes(ticket.requestId),false)
   env.CHART_API.fetch = async () => { calls++; throw Error('lost reply') }
   assert.deepEqual(await (await send()).json(),{error:'unknown'})
   assert.equal(calls,2)
@@ -347,13 +350,18 @@ test('signing setup is checked by an additional read proof without disclosing ke
     const msg = [headers['X-Chart-Time'],headers['X-Chart-Nonce'],'GET',target,''].join('\n')
     assert.equal(headers['X-Chart-Proof'],createHmac('sha256',env.TRADE_SECRET).update(msg).digest('hex'))
     return Response.json({...payload(),readOnly:false,orderEnabled:true,gatePrice:46000,
-      orderSetup:{ server:true,paired:true,enabled:true,password:true,secret:env.TRADE_SECRET }})
+      orderSetup:{ server:true,paired:true,enabled:true,version:2,secret:env.TRADE_SECRET }})
   }
   const res = await worker.fetch(request('exchange/snapshot'),env)
   const data = await res.json()
   assert.equal(data.orderEnabled,true)
   assert.equal(JSON.stringify(data).includes(env.TRADE_SECRET),false)
   assert.equal(data.gatePrice,46000)
+  for (const setup of [{version:undefined}, {paired:false}, {enabled:false}]) {
+    env.CHART_API.fetch = async () => Response.json({...payload(), readOnly:false, orderEnabled:true,
+      orderSetup:{server:true,paired:true,enabled:true,version:2,...setup}})
+    assert.equal((await (await worker.fetch(request('exchange/desk'),env)).json()).orderEnabled,false)
+  }
 })
 
 test('order desk verifies setup and preserves market and protection data through the room', async () => {
@@ -361,7 +369,7 @@ test('order desk verifies setup and preserves market and protection data through
   const read = () => worker.fetch(request('exchange/desk'),env)
   env.CHART_API.fetch = async () => Response.json(payload())
   assert.equal((await (await read()).json()).reason, 'missing_order_setup')
-  const flags = { server:true, paired:false, enabled:true, password:false }
+  const flags = { server:true, paired:false, enabled:true, version:2 }
   env.CHART_API.fetch = async (url, init) => {
     assert.equal(url, api + '/v1/desk?symbol=BTCUSDT')
     assert.equal(init.method, 'GET')

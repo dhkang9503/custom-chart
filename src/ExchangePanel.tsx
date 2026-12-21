@@ -1,4 +1,4 @@
-import type { ChartTicket } from './ticket.ts'
+import { ticketVersion, type ChartTicket } from './ticket.ts'
 import { useEffect, useState, useRef, useLayoutEffect } from 'react'
 import { Eye, EyeOff, RefreshCw, PanelRightClose, Wallet, X } from 'lucide-react'
 import { layerNames, orderName, orderPrice, orderTint, protective, type Layer } from './gateLayers.ts'
@@ -79,6 +79,9 @@ export function useExchange(enabled: boolean) {
           setState({ status: 'off', issue: res.status === 403 ? 'denied' : 'disabled' })
           delay = 120000
         } else if (res.ok && data?.fresh === true && hasAccountSummary(data)) {
+          if (data.orderSetup?.version !== ticketVersion && !data.setupPending) {
+            data = { ...data, orderEnabled: false, setupPending: data.orderSetup?.version === 0 ? 'Gate API' : 'Worker' }
+          }
           setState({ status: 'ready', data })
           if (data.position || data.orders.length) delay = 3000
         } else {
@@ -187,10 +190,10 @@ function ExchangePanel({ view, ranged, manage }: { view: ExchangeView; ranged: b
       </div>
       {data.setupPending && <small>포지션 주문 설정 · {data.setupPending} 갱신 대기 중</small>}
       {data.orderSetup && <details className="ex-list">
-        <summary>포지션 주문 설정 · {data.orderEnabled ? '확인 후 주문' : '조회 전용'}</summary>
+        <summary>포지션 주문 설정 · {data.orderEnabled ? '실주문 사용' : '조회 전용'}</summary>
         <small>EC2 서명 {data.orderSetup.server ? '설정됨' : '미설정'} · Worker 서명 {data.orderSetup.worker ? '설정됨' : '미설정'}
           {data.orderSetup.server && data.orderSetup.worker && (data.orderSetup.paired ? ' · 일치' : ' · 불일치')}</small>
-        <small>주문 스위치 {data.orderSetup.enabled ? '켜짐' : '꺼짐'} · 확인 비밀번호 {data.orderSetup.password ? '설정됨' : '미설정'}</small>
+        <small>주문 스위치 {data.orderSetup.enabled ? '켜짐' : '꺼짐'}{data.orderEnabled && ' · 연결된 모든 기기에서 주문 가능'}</small>
         <small>Gate API 키의 선물 주문 권한은 Gate에서 별도로 확인하세요.</small>
       </details>}
       <div className="ex-card">
@@ -337,7 +340,7 @@ export function GatePanel({ view, ranged, docked, ratio, close, manage }: {
     <div className="sc-wrap">
       <div className="sc-head">
         <Wallet /><h2>Gate</h2>
-        <span className="sc-sync">{view.data?.orderEnabled ? '주문 확인 필요' : '조회 전용'}</span>
+        <span className="sc-sync">{view.data?.orderEnabled ? '실주문 사용' : '조회 전용'}</span>
         <button onClick={close} aria-label="Gate 닫기">{docked ? <PanelRightClose /> : <X />}</button>
       </div>
       <div className="sc-scroll"><ExchangePanel view={view} ranged={ranged} manage={manage} /></div>
