@@ -4,6 +4,7 @@ import { actions } from '../src/exchange.ts'
 
 const prefix = '/api/exchange/'
 const resources = new Set([
+  'desk',
   'snapshot',
   'account',
   'positions',
@@ -221,7 +222,7 @@ export async function readExchange(storage, env, member, resource, ticket) {
       fresh: data.fresh,
       readOnly: data.readOnly === true,
     }
-    if (resource === 'snapshot') {
+    if (resource === 'snapshot' || resource === 'desk') {
       if (
         !data.account ||
         !Array.isArray(data.orders) ||
@@ -233,6 +234,7 @@ export async function readExchange(storage, env, member, resource, ticket) {
         throw new ApiFailure('invalid_data')
       for (const k of ['account', 'position', 'orders', 'fills', 'history']) payload[k] = data[k]
       const setup = data.orderSetup
+      if (resource === 'desk' && !setup) throw new ApiFailure('missing_order_setup')
       if (setup) payload.orderSetup = {
         worker: configured(env), server: setup.server === true, paired: setup.paired === true,
         enabled: setup.enabled === true, password: setup.password === true,
@@ -264,7 +266,7 @@ async function signed(env, path, body = '') {
   )
   const signature = Array.from(new Uint8Array(bytes), (x) => x.toString(16).padStart(2, '0')).join('')
   const proof = {}
-  if (!body && path.startsWith('/v1/snapshot?') && configured(env)) {
+  if (!body && (path.startsWith('/v1/snapshot?') || path.startsWith('/v1/desk?')) && configured(env)) {
     const mac = await crypto.subtle.sign('HMAC', await hmac(env.TRADE_SECRET), message(time, nonce, method, path))
     proof['X-Chart-Proof'] = Array.from(new Uint8Array(mac), x => x.toString(16).padStart(2, '0')).join('')
   }

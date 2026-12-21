@@ -58,6 +58,7 @@ export type ExchangeEvent = { id: string; at: number; type: keyof typeof actions
 export type ExchangeSnapshot = {
   readOnly?: boolean
   orderEnabled?: boolean
+  setupPending?: string
   orderSetup?: { worker: boolean; server: boolean; paired: boolean; enabled: boolean; password: boolean }
   chartTickets?: ChartTicket[]
   gatePrice?: number | null

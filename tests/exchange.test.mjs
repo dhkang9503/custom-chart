@@ -355,3 +355,23 @@ test('signing setup is checked by an additional read proof without disclosing ke
   assert.equal(JSON.stringify(data).includes(env.TRADE_SECRET),false)
   assert.equal(data.gatePrice,46000)
 })
+
+test('order desk verifies setup and preserves market and protection data through the room', async () => {
+  const { env } = setup()
+  const read = () => worker.fetch(request('exchange/desk'),env)
+  env.CHART_API.fetch = async () => Response.json(payload())
+  assert.equal((await (await read()).json()).reason, 'missing_order_setup')
+  const flags = { server:true, paired:false, enabled:true, password:false }
+  env.CHART_API.fetch = async (url, init) => {
+    assert.equal(url, api + '/v1/desk?symbol=BTCUSDT')
+    assert.equal(init.method, 'GET')
+    return Response.json({...payload(), orderSetup:flags, gatePrice:45400, gateLeverage:10,
+      gateMode:'CROSS', chartTickets:[], orderEnabled:true})
+  }
+  const result = await (await read()).json()
+  assert.deepEqual(result.orderSetup, {...flags,worker:false})
+  assert.equal(result.gatePrice,45400)
+  assert.equal(result.gateLeverage,10)
+  assert.equal(result.orderEnabled,false)
+  assert.deepEqual(result.chartTickets,[])
+})
