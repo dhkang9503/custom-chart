@@ -80,10 +80,15 @@ class Gate:
         self.multiplier = None
         self.streaming = False
 
-    async def get(self, endpoint, **params):
+    async def get(self, endpoint, *, order_id=None, **params):
         if endpoint not in (READ_ROUTES - {"contracts", "positions"}) | {
                 "contracts/" + CONTRACT, "positions/" + CONTRACT}:
             raise ValueError("Unsupported Gate resource")
+        if order_id is not None:
+            if (endpoint != "orders" or params or not isinstance(order_id, str)
+                    or not re.fullmatch("[0-9]{1,24}", order_id)):
+                raise ValueError("Invalid Gate order lookup")
+            endpoint += "/" + order_id
         path, query = PREFIX + endpoint, urlencode(params)
         stamp = str(int(time.time()))
         message = "\n".join(("GET", path, query, hashlib.sha512(b"").hexdigest(), stamp))
@@ -237,6 +242,39 @@ class Gate:
             "quantity": self.btc(c["accum_size"]) if c.get("accum_size") is not None else None,
         }
 
+    def finished_order(self, o):
+        size, left = abs(Decimal(str(o["size"]))), abs(Decimal(str(o["left"])))
+        if not size.is_finite() or not left.is_finite() or left > size:
+            raise ValueError("Invalid finished order size")
+        return {"id": oid(o["id"]), "at": ms(o["finish_time"]),
+                "created": ms(o["create_time"]), "result": o.get("finish_as"),
+                "tag": str(o.get("text") or ""), "filled": self.btc(size - left)}
+
+    async def lookup_order(self, order_id, tag, created, snap):
+        """Resolve a missing chart entry using the account's read credentials only."""
+        try:
+            raw = await self.get("orders", order_id=order_id)
+        except GateError as error:
+            if error.status != 404 and error.label != "ORDER_NOT_FOUND":
+                raise
+            # Gate drops zero-fill cancellations from single-order queries after
+            # ten minutes. The rolling sync may also exclude the placement time.
+            start = created // 1000 - 120
+            end = min(snap["syncedAt"] // 1000, start + 604799)
+            rows = await self.pages("orders_timerange", **{"from": start, "to": end})
+            raw = next((o for o in rows if str(o.get("id")) == order_id), None)
+        if (not isinstance(raw, dict) or str(raw.get("id")) != order_id
+                or raw.get("contract") != CONTRACT or raw.get("text") not in (tag, "", None)
+                or (raw.get("user") is not None and str(raw["user"]) != self.uid)):
+            return None
+        if raw.get("status") == "open":
+            order = self.order(raw, snap["position"])
+            return order if order["kind"] == "LIMIT" and order["tag"] == tag else None
+        if (raw.get("status") != "finished" or not raw.get("finish_as")
+                or not raw.get("finish_time") or not number(raw["size"])):
+            return None
+        return self.finished_order(raw)
+
     async def read(self, since, now):
         # Bound recovery to a rolling week. Re-read overlaps to catch late fills.
         window = {"from": max(now - 604799, since - 120), "to": now}
@@ -260,11 +298,10 @@ class Gate:
             "available": number(acct["available"]), "positionMargin": number(acct["position_margin"]),
             "orderMargin": number(acct["order_margin"]),
         }
-        completed = [{"id": oid(o["id"]), "at": ms(o["finish_time"]),
-                      "created": ms(o["create_time"]), "result": o.get("finish_as"),
-                      "tag": str(o.get("text", "")), "filled": self.btc(
-                          abs(Decimal(str(o.get("size", 0)))) - abs(Decimal(str(o.get("left", 0)))))}
-                     for o in finished if o.get("status") != "open" and o.get("finish_time")]
+        completed = [self.finished_order(o) for o in finished
+                     if o.get("status") == "finished" and o.get("finish_time") and o.get("finish_as")
+                     and o.get("contract") == CONTRACT and o.get("size") is not None
+                     and o.get("left") is not None]
         return ({"account": account, "position": pos, "gatePrice": optional(contract.get("last_price")),
                  "gateLeverage": optional(raw.get("leverage")) or optional(raw.get("cross_leverage_limit")),
                  "gateMode": "ISOLATED" if optional(raw.get("leverage")) else "CROSS",

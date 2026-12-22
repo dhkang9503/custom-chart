@@ -40,8 +40,10 @@ def fixtures(path):
         return [{"trade_id": str(ORDER+1), "order_id": str(ORDER), "size": "280", "price": "43098",
                  "close_size": 0, "create_time": NOW-190, "fee": "-0.2", "role": "maker"}]
     if path == "orders_timerange":
-        return [{"id": 11, "create_time": NOW-200, "finish_time": NOW-100, "finish_as": "cancelled"},
-                {"id": 12, "create_time": NOW-205, "finish_time": NOW-90, "finish_as": "filled"}]
+        return [{"id": 11, "contract": CONTRACT, "status": "finished", "size": "-80", "left": "-80",
+                 "create_time": NOW-200, "finish_time": NOW-100, "finish_as": "cancelled"},
+                {"id": 12, "contract": CONTRACT, "status": "finished", "size": "20", "left": "0",
+                 "create_time": NOW-205, "finish_time": NOW-90, "finish_as": "filled"}]
     if path == "position_close":
         return [{"side": "short", "time": NOW-300, "long_price": "45280.7", "short_price": "50290.3",
                  "pnl": "89.14", "pnl_fee": "-0.56", "pnl_fund": "0.1", "accum_size": "178"}]
@@ -145,6 +147,10 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
         for route in ('orders/1', 'positions/ETH_USDT', '../orders', 'orders?status=open'):
             with self.assertRaises(ValueError):
                 await client.get(route)
+        for route, order_id in [('positions', '1'), ('orders', '../1'), ('orders', '1?x'),
+                                ('orders', '9'*25), ('orders', '')]:
+            with self.assertRaises(ValueError):
+                await client.get(route, order_id=order_id)
 
     async def test_readiness_checks_running_routes(self):
         async with TestClient(TestServer(application(self.svc))) as c:
