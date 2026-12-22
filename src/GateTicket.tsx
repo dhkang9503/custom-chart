@@ -53,9 +53,15 @@ export function GateTicket({
     el.showModal()
     return () => el.close()
   }, [])
-  const { drawing, existing: old, period, journal } = selection
-  const id = drawing?.id ?? old!.drawingId
+  const { drawing, existing, period, journal } = selection
+  const id = drawing?.id ?? existing!.drawingId
   const live = data?.chartTickets?.find((t) => t.drawingId === id)
+  // Refresh a completed order in place without enabling actions on a changed ticket.
+  const old =
+    live?.orderId && live.orderId === existing?.orderId && live.created === existing.created &&
+    (live.status === 'cancelled' || live.status === 'filled')
+      ? live
+      : existing
   const revised = drawing && positionPlan(drawing)
   const changed = !!old && !!revised && !samePlan(old.plan, revised)
   const canCancel = !!old && (old.status === 'open' || old.status === 'partial')
@@ -196,7 +202,9 @@ export function GateTicket({
         {old && (
           <div className="gt-note">
             <b>
-              {states[old.status]} · {old.filled.toFixed(4)} / {old.quantity.toFixed(4)} BTC
+              {old.status === 'filled' && old.filled < old.quantity
+                ? '부분체결 후 주문 종료'
+                : states[old.status]} · {old.filled.toFixed(4)} / {old.quantity.toFixed(4)} BTC
             </b>
             {old.orderId && <div>주문 #{old.orderId}</div>}
             {canEdit && (

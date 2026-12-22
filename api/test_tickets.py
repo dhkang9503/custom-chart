@@ -6,12 +6,12 @@ import secrets
 import time
 import unittest
 from decimal import Decimal as D
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 
-from gate import CONTRACT, PREFIX, GateError
+from gate import CONTRACT, PREFIX, Gate, GateError
 from ledger import Ledger
 from server import Service, application, order_config, setup_status, signature
 from tickets import Blocked, OrderGate, Tickets, size_ticket
@@ -152,6 +152,127 @@ class TestTickets(unittest.IsolatedAsyncioTestCase):
                 await self.t.execute(request(drawingId=other), '1234')
         self.sync()
         self.assertEqual(self.t.view(self.snap)[0]['orderId'], '1')
+        self.assertEqual(len(self.g.sent), 1)
+
+    async def external_order(self):
+        short = dict(PLAN, stop=45700, target=44200)
+        self.g.responses['contracts/BTC_USDT']['last_price'] = '45400'
+        await self.t.execute(request(short), '1234')
+        self.sync()
+        entry = self.g.orders.pop()
+        now = int(time.time())
+        gate = self.svc.gate = Gate(None, 'read', 'mock')
+        gate.uid, gate.multiplier = self.g.uid, D('0.0001')
+        gate.read = AsyncMock(side_effect=lambda since, at: (
+            dict(position=None, orders=[], syncedAt=at*1000), [], [], []))
+        return dict(entry, user=1234, status='finished', finish_as='cancelled',
+                    create_time=now-1800, finish_time=now-1)
+
+    async def test_external_cancel_after_unknown_restart_signed_get_and_no_resend(self):
+        entry = await self.external_order()
+        self.t.reconcile(dict(orders=[]), [], [])
+        self.assertEqual(self.t.view(self.snap)[0]['status'], 'unknown')
+        self.svc.tickets = Tickets(self.ledger.db)
+        calls = []
+
+        async def detail(req):
+            calls.append(req.path)
+            msg = '\n'.join(('GET', req.path, '', hashlib.sha512(b'').hexdigest(), req.headers['Timestamp']))
+            self.assertEqual(req.headers['SIGN'], hmac.new(b'mock', msg.encode(), 'sha512').hexdigest())
+            return web.json_response(entry)
+
+        app = web.Application()
+        app.router.add_get(PREFIX+'orders/1', detail)
+        async with TestServer(app) as server, ClientSession() as session:
+            self.svc.gate.session = session
+            with patch('gate.REST', str(server.make_url('')).rstrip('/')):
+                for _ in range(2):
+                    snap = await self.svc.read_snapshot()
+                    ticket = self.t.view(snap)[0]
+                    self.assertEqual((ticket['status'], ticket['filled']), ('cancelled', 0))
+                    self.assertNotIn('protected', ticket)
+        self.assertEqual(calls, [PREFIX+'orders/1'])
+        self.assertEqual([e['type'] for e in self.ledger.pending()], ['ORDER_CREATED', 'ORDER_CANCELLED'])
+        self.assertEqual(len(self.g.sent), 1)
+        with self.assertRaisesRegex(Blocked, 'duplicate'):
+            await self.t.execute(request(), '1234')
+        await self.t.execute(request(dict(PLAN, stop=45700, target=44200), drawingId='new'), '1234')
+
+    async def test_old_external_cancel_history_and_persisted_replay(self):
+        entry = await self.external_order()
+        self.ledger.db.execute('UPDATE chart_orders SET created=?', (entry['create_time']*1000,))
+        gate = self.svc.gate
+        gate.get = AsyncMock(side_effect=GateError(404, 'orders', 'ORDER_NOT_FOUND'))
+        gate.pages = AsyncMock(return_value=[dict(entry, id='100'), dict(entry, text='')])
+        snap = await self.svc.read_snapshot()
+        gate.get.assert_awaited_once_with('orders', order_id='1')
+        self.assertLess(gate.pages.await_args.kwargs['from'], entry['create_time'])
+        self.assertEqual(self.t.view(snap)[0]['status'], 'cancelled')
+        # Replay the crash window between the two SQLite commits.
+        self.ledger.db.execute("UPDATE chart_orders SET state='unknown'")
+        await self.svc.read_snapshot()
+        self.assertEqual(self.t.view(snap)[0]['status'], 'cancelled')
+        self.assertEqual(gate.get.await_count, 1)
+        self.assertEqual(len(self.ledger.pending()), 2)
+
+    async def test_recent_cancel_without_optional_tag_uses_exact_id_only(self):
+        entry = await self.external_order()
+        gate = self.svc.gate
+        gate.get = AsyncMock()
+        done = gate.finished_order(dict(entry, text=''))
+        gate.read = AsyncMock(return_value=(dict(self.snap, orders=[]), [], [], [done]))
+        snap = await self.svc.read_snapshot()
+        self.assertEqual(self.t.view(snap)[0]['status'], 'cancelled')
+        gate.get.assert_not_awaited()
+
+    async def test_external_cancel_after_partial_fill_keeps_protection_check(self):
+        entry = await self.external_order()
+        gate = self.svc.gate
+        gate.get = AsyncMock(return_value=dict(entry, left=str(int(entry['size'])+20)))
+        pos = dict(side='SHORT', quantity=.002, entryPrice=PLAN['entry'])
+        with patch.dict(self.snap, position=pos, orders=[]):
+            gate.read = AsyncMock(return_value=(self.snap, [], [], []))
+            snap = await self.svc.read_snapshot()
+            ticket = self.t.view(snap)[0]
+            self.assertEqual((ticket['status'], ticket['filled']), ('filled', .002))
+            self.assertFalse(ticket['protected'])
+            self.assertEqual(self.ledger.recent('completed', 1)[0]['result'], 'cancelled')
+        self.assertEqual(len(self.g.sent), 1)
+
+    async def test_unconfirmed_external_cancel_stays_blocked_and_retries(self):
+        entry = await self.external_order()
+        gate = self.svc.gate
+        gate.pages = AsyncMock(return_value=[])
+        gate.get = AsyncMock(side_effect=[
+            GateError(404, 'orders', 'ORDER_NOT_FOUND'), TimeoutError(),
+            dict(entry, id='2'), dict(entry, text='other'), dict(entry, contract='ETH_USDT'),
+            dict(entry, user=9999), dict(entry, status='bad'), dict(entry, left=None), entry])
+        for _ in range(8):
+            self.t.retry_after.clear()
+            snap = await self.svc.read_snapshot()
+            self.assertTrue(self.svc.healthy)
+            self.assertEqual(self.t.view(snap)[0]['status'], 'unknown')
+            with self.assertRaisesRegex(Blocked, 'existing'):
+                await self.t.execute(request(drawingId='new'), '1234')
+        await self.svc.read_snapshot()
+        self.assertEqual(gate.get.await_count, 8)
+        self.assertFalse(self.ledger.pending())
+        self.t.retry_after.clear()
+        await self.svc.read_snapshot()
+        self.assertEqual(self.t.view(snap)[0]['status'], 'cancelled')
+        self.assertEqual(len(self.g.sent), 1)
+
+    async def test_missing_from_open_page_may_still_be_open_or_filled(self):
+        entry = await self.external_order()
+        gate = self.svc.gate
+        gate.get = AsyncMock(side_effect=[dict(entry, status='open'),
+                                          dict(entry, finish_as='filled', left='0')])
+        snap = await self.svc.read_snapshot()
+        self.assertEqual(self.t.view(snap)[0]['status'], 'open')
+        self.assertEqual(snap['orders'][0]['id'], '1')
+        snap = await self.svc.read_snapshot()
+        row = self.t.view(snap)[0]
+        self.assertEqual((row['status'], row['filled']), ('filled', row['quantity']))
         self.assertEqual(len(self.g.sent), 1)
 
     async def test_missing_confirmation_cancels_only_this_entry(self):

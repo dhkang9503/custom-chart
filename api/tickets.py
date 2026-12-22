@@ -7,6 +7,8 @@ import secrets
 import time
 from decimal import Decimal as D
 
+from aiohttp import ClientError
+
 from gate import Gate, GateError, CONTRACT, PREFIX, REST, sign, oid
 
 LIVE = ('pending', 'open', 'partial', 'unknown')
@@ -93,6 +95,7 @@ class Tickets:
         self.db = db
         self.credentials = credentials
         self.client = None
+        self.retry_after = {}
         db.execute('''CREATE TABLE IF NOT EXISTS chart_orders (
             tag TEXT PRIMARY KEY, drawing TEXT, order_id TEXT, request TEXT UNIQUE, created INTEGER,
             state TEXT, qty REAL, filled REAL, plan TEXT, period TEXT, first_fill INTEGER)''')
@@ -101,20 +104,64 @@ class Tickets:
         if self.credentials:
             self.client = OrderGate(session, *self.credentials[:2])
 
+    async def recover_missing(self, gate, snap, completed):
+        # Do this before committing the snapshot so recovered cancellations also
+        # reach the event log. Never infer a cancellation from absence or a 404.
+        seen = {o['id'] for o in snap['orders']} | {o['id'] for o in completed}
+        rows = self.db.execute("""SELECT order_id,tag,created FROM chart_orders
+            WHERE order_id IS NOT NULL AND state IN ('pending','open','partial','unknown')
+            ORDER BY created DESC""").fetchall()
+        now = time.monotonic()
+        self.retry_after = {k: v for k, v in self.retry_after.items() if v > now and k not in seen}
+        for order_id, tag, created in rows:
+            if order_id in seen:
+                continue
+            # A restart may fall between committing the journal and updating the ticket.
+            saved = self.db.execute("SELECT data FROM journal WHERE category='completed' AND id=?",
+                                    (order_id,)).fetchone()
+            if saved:
+                order = json.loads(saved[0])
+                if (order.get('tag') in (tag, '') and order.get('id') == order_id
+                        and (order.get('filled') or order.get('result') == 'cancelled')):
+                    completed.append(order)
+                    continue
+            if order_id in self.retry_after:
+                continue
+            self.retry_after[order_id] = now + 30
+            try:
+                order = await asyncio.wait_for(gate.lookup_order(order_id, tag, created, snap), 3)
+            except (GateError, ClientError, OSError, asyncio.TimeoutError, ArithmeticError,
+                    ValueError, TypeError, KeyError, AttributeError):
+                # Keep the account feed healthy. Reconcile leaves the ticket blocked.
+                continue
+            if order:
+                if 'result' in order:
+                    completed.append(order)
+                else:
+                    snap['orders'].append(order)
+                self.retry_after.pop(order_id, None)
+
     def reconcile(self, snap, fills, completed):
         # Exact client tags also resolve lost HTTP replies after a restart.
         opened = {o['tag']:o for o in snap['orders'] if o['kind'] == 'LIMIT'}
         done = {o['tag']:o for o in completed}
+        untagged = {o['id']:o for o in completed if not o['tag']}
         with self.db:
             for tag, oid_, state, filled, first in self.db.execute(
                     """SELECT tag,order_id,state,filled,first_fill FROM chart_orders
                     WHERE state in ('pending','open','partial','unknown') OR (filled>0 AND first_fill IS NULL)""").fetchall():
-                order = done.get(tag) or opened.get(tag)
+                final = done.get(tag) or untagged.get(oid_)
+                order = final or opened.get(tag)
                 if order and (not oid_ or oid_ == order['id']):
                     oid_ = order['id']
                     filled = max(filled, order.get('filledQuantity', order.get('filled', 0)))
-                    if tag in done:
-                        state = 'filled' if filled else 'cancelled'
+                    if final:
+                        if filled:
+                            state = 'filled'
+                        elif order.get('result') and order['result'] != 'filled' and not first:
+                            state = 'cancelled'
+                        else:
+                            state = 'unknown'
                     else:
                         state = 'partial' if filled else 'open'
                 elif state in LIVE:
@@ -124,6 +171,8 @@ class Tickets:
                     first = min(times + ([first] if first else []))
                     if state == 'open':
                         state = 'partial'
+                    elif state == 'cancelled':
+                        state = 'unknown'
                 self.db.execute('UPDATE chart_orders SET order_id=?, state=?, filled=?, first_fill=? WHERE tag=?',
                                 (oid_, state, filled, first, tag))
 
@@ -136,7 +185,7 @@ class Tickets:
             plan = json.loads(raw)
             row = dict(drawingId=drawing, orderId=order_id, created=created, status=state,
                        quantity=qty, filled=filled, plan=plan, period=period, firstFill=first)
-            if current and (filled or first) and (first or state in LIVE):
+            if current and (filled or first):
                 closed = self.db.execute("SELECT 1 FROM journal WHERE category='history' AND at>=? LIMIT 1",
                                          (first or created,)).fetchone()
                 if not closed and snap['position']['side'] == ('LONG' if plan['entry'] > plan['stop'] else 'SHORT'):
