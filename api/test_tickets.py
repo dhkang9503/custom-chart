@@ -225,6 +225,86 @@ class TestTickets(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.t.view(snap)[0]['status'], 'cancelled')
         gate.get.assert_not_awaited()
 
+    async def archived_order(self):
+        entry = await self.external_order()
+        self.ledger.db.execute("UPDATE chart_orders SET created=?, state='unknown'",
+                               (entry['create_time']*1000,))
+        self.ledger.snapshot = None
+        self.ledger.commit(dict(self.snap, orders=[dict(self.snap['orders'][0],
+                           at=entry['create_time']*1000)]), [], [], [])
+        self.at = int(time.time())*1000
+        self.empty = dict(position=None, orders=[], account=dict(orderMargin=0))
+        gate = self.svc.gate
+        gate.read = AsyncMock(side_effect=lambda *_: (dict(self.empty, syncedAt=self.at), [], [], []))
+        self.by_id, self.by_time = [], []
+        async def get(path, **params):
+            if path == 'orders':
+                self.assertEqual(params, {'order_id':'1'})
+                raise GateError(404, 'orders', 'ORDER_NOT_FOUND')
+            if path == 'my_trades':
+                self.assertEqual(params['order'], '1')
+                return self.by_id
+            if path == 'my_trades_timerange':
+                self.assertLess(params['from'], entry['create_time'])
+                self.assertEqual(params['to'], self.at // 1000)
+                return self.by_time
+            self.assertEqual(path, 'orders_timerange')
+            return []
+        gate.get = AsyncMock(side_effect=get)
+        return entry
+
+    async def next_check(self, delta=31):
+        self.at += delta*1000
+        self.t.retry_after.clear()
+        snap = await self.svc.read_snapshot()
+        return self.t.view(snap)[0]['status']
+
+    async def test_expired_cancel_two_independent_checks_without_fabricated_event(self):
+        entry = await self.archived_order()
+        self.assertEqual(await self.next_check(), 'unknown')
+        self.assertEqual(await self.next_check(1), 'unknown')
+        self.assertEqual(await self.next_check(), 'inactive')
+        self.assertEqual([e['type'] for e in self.ledger.pending()], ['ORDER_CREATED'])
+        self.assertEqual(self.ledger.recent('completed', 1), [])
+        self.assertEqual(len(self.g.sent), 1)
+        # A late authoritative observation takes precedence over the inactive state.
+        self.t.reconcile(self.ledger.snapshot, [], [self.svc.gate.finished_order(entry)])
+        self.assertEqual(self.t.view(self.ledger.snapshot)[0]['status'], 'cancelled')
+
+    async def test_expired_cancel_never_clears_on_partial_evidence(self):
+        await self.archived_order()
+        for _ in range(2):
+            self.by_id = [dict(order_id='1')]
+            self.assertEqual(await self.next_check(), 'unknown')
+        self.by_id = []
+        self.by_time = [dict(order_id=1)]
+        for _ in range(2):
+            self.assertEqual(await self.next_check(), 'unknown')
+        self.by_time = []
+        self.assertEqual(await self.next_check(), 'unknown')
+        self.empty['account']['orderMargin'] = 1
+        self.assertEqual(await self.next_check(), 'unknown')
+        self.empty['account']['orderMargin'] = 0
+        self.assertEqual(await self.next_check(), 'unknown')
+        with patch.object(self.svc.gate, 'no_executions', side_effect=TimeoutError):
+            self.assertEqual(await self.next_check(), 'unknown')
+        self.assertEqual(await self.next_check(), 'unknown')
+        self.ledger.db.execute("DELETE FROM notifications")
+        self.assertEqual(await self.next_check(), 'unknown')
+        self.assertEqual(len(self.g.sent), 1)
+
+    async def test_expired_order_preserves_earlier_local_fill_and_unknown_response(self):
+        await self.archived_order()
+        self.ledger.commit(dict(self.empty, syncedAt=self.at),
+                           [dict(id='7', orderId='1', at=self.at-12345)], [], [])
+        for _ in range(2):
+            self.assertEqual(await self.next_check(), 'unknown')
+        self.ledger.db.execute("DELETE FROM journal")
+        with patch.object(self.svc.gate, 'get', side_effect=lambda path, **kw:
+                          [] if path != 'orders' else None):
+            for _ in range(2):
+                self.assertEqual(await self.next_check(), 'unknown')
+
     async def test_external_cancel_after_partial_fill_keeps_protection_check(self):
         entry = await self.external_order()
         gate = self.svc.gate

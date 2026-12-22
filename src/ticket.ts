@@ -4,7 +4,8 @@ import { sizePlan, type RiskPlan } from './risk.ts'
 export type ChartTicket = {
   drawingId: string
   orderId: string | null
-  status: 'pending' | 'open' | 'partial' | 'filled' | 'unknown' | 'cancelled'
+  status: 'pending' | 'open' | 'partial' | 'filled' | 'unknown' | 'cancelled' | 'inactive'
+  lookupStatus?: string
   quantity: number
   filled: number
   plan: RiskPlan
