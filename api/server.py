@@ -114,9 +114,9 @@ class Service:
     async def read_snapshot(self):
         since = (self.ledger.snapshot or {}).get("syncedAt", 0) // 1000
         data = await self.gate.read(since, int(time.time()))
-        await self.tickets.recover_missing(self.gate, data[0], data[3])
+        inactive = await self.tickets.recover_missing(self.gate, data[0], data[3])
         self.ledger.commit(*data)
-        self.tickets.reconcile(data[0], data[1], data[3])
+        self.tickets.reconcile(data[0], data[1], data[3], inactive)
         self.healthy = True
         return self.ledger.snapshot
 

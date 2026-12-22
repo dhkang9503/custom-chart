@@ -17,7 +17,7 @@ REST = "https://api.gateio.ws"
 WS = "wss://fx-ws.gateio.ws/v4/ws/usdt"
 CHANNELS = ("futures.orders", "futures.usertrades", "futures.positions")
 READ_ROUTES = {"contracts", "accounts", "positions", "orders", "price_orders",
-               "my_trades_timerange", "position_close", "orders_timerange"}
+               "my_trades", "my_trades_timerange", "position_close", "orders_timerange"}
 ERROR_LABELS = {"INVALID_KEY", "INVALID_SIGNATURE", "IP_FORBIDDEN", "READ_ONLY",
                 "REQUEST_EXPIRED", "MISSING_REQUIRED_HEADER", "INVALID_PARAM_VALUE",
                 "INVALID_PARAMETER", "INVALID_CREDENTIALS", "FORBIDDEN", "ACCOUNT_LOCKED",
@@ -28,6 +28,10 @@ ERROR_LABELS = {"INVALID_KEY", "INVALID_SIGNATURE", "IP_FORBIDDEN", "READ_ONLY",
                 "ORDER_SIZE_TOO_LARGE", "PRICE_TOO_HIGH", "PRICE_TOO_LOW", "INSUFFICIENT_AVAILABLE",
                 "AUTO_INVALID_PARAM", "AUTO_ORDER_EXCEED", "AUTO_TRIGGER_PRICE_LESS_LAST",
                 "AUTO_TRIGGER_PRICE_LARGER_LAST", "ORDER_POC_IMMEDIATE", "REDUCE_EXCEEDED"}
+
+
+class OrderNotRetained(Exception):
+    """A known numeric ID was explicitly not found and is absent from history."""
 
 
 class GateError(RuntimeError):
@@ -263,6 +267,11 @@ class Gate:
             end = min(snap["syncedAt"] // 1000, start + 604799)
             rows = await self.pages("orders_timerange", **{"from": start, "to": end})
             raw = next((o for o in rows if str(o.get("id")) == order_id), None)
+            if (raw is None and error.label == "ORDER_NOT_FOUND" and error.status in (400, 404)
+                    and end == snap["syncedAt"] // 1000 and end - created // 1000 >= 600):
+                raise OrderNotRetained from None
+            if raw is None:
+                raise
         if (not isinstance(raw, dict) or str(raw.get("id")) != order_id
                 or raw.get("contract") != CONTRACT or raw.get("text") not in (tag, "", None)
                 or (raw.get("user") is not None and str(raw["user"]) != self.uid)):
@@ -274,6 +283,16 @@ class Gate:
                 or not raw.get("finish_time") or not number(raw["size"])):
             return None
         return self.finished_order(raw)
+
+    async def no_executions(self, order_id, created, now):
+        # Check both the order-specific trade list and the complete overlap window.
+        # An error, an incomplete page, or any sign of execution cannot clear a ticket.
+        trades = await self.get("my_trades", contract=CONTRACT, order=order_id, limit=1)
+        if trades != []:
+            return False
+        history = await self.pages("my_trades_timerange", **{"from": created // 1000 - 120,
+                                                             "to": now // 1000})
+        return all(oid(row["order_id"]) != order_id for row in history)
 
     async def read(self, since, now):
         # Bound recovery to a rolling week. Re-read overlaps to catch late fills.

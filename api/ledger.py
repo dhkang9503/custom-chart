@@ -4,6 +4,10 @@ import json
 import sqlite3
 
 
+def event_id(kind, key):
+    return hashlib.sha256(f"{kind}:{key}".encode()).hexdigest()
+
+
 class Ledger:
     def __init__(self, path):
         self.db = sqlite3.connect(path)
@@ -37,7 +41,7 @@ class Ledger:
         def emit(kind, key, at):
             if at < now - 8 * 86400000:
                 return
-            uid = hashlib.sha256(f"{kind}:{key}".encode()).hexdigest()
+            uid = event_id(kind, key)
             # Events announce changes, never carry account keys or balances.
             data = {"id": uid, "type": kind, "at": at}
             self.db.execute("INSERT OR IGNORE INTO notifications(id,at,data) VALUES(?,?,?)",

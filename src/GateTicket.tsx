@@ -21,6 +21,7 @@ const states = {
   partial: '부분체결',
   filled: '체결 종료',
   cancelled: '취소 완료',
+  inactive: '미체결 종료',
 }
 const quote = (n?: number | null) => (n ? price(n) : '미수신')
 const signed = (n: number, digits = 2) => (n > 0 ? '+' : '') + price(n, digits)
@@ -59,7 +60,7 @@ export function GateTicket({
   // Refresh a completed order in place without enabling actions on a changed ticket.
   const old =
     live?.orderId && live.orderId === existing?.orderId && live.created === existing.created &&
-    (live.status === 'cancelled' || live.status === 'filled')
+    (live.status === 'cancelled' || live.status === 'filled' || live.status === 'inactive')
       ? live
       : existing
   const revised = drawing && positionPlan(drawing)
@@ -207,6 +208,8 @@ export function GateTicket({
                 : states[old.status]} · {old.filled.toFixed(4)} / {old.quantity.toFixed(4)} BTC
             </b>
             {old.orderId && <div>주문 #{old.orderId}</div>}
+            {old.status === 'inactive' && <div>활성 주문과 체결 내역이 없어요. Gate에서 종료 사유를 제공하지 않았어요.</div>}
+            {old.status === 'unknown' && live?.orderId === old.orderId && <div>{live?.lookupStatus}</div>}
             {canEdit && (
               <div>
                 기존 진입 {price(old.plan.entry)} · SL {price(old.plan.stop)} · TP{' '}

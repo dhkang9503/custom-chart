@@ -156,6 +156,7 @@ function ExchangePanel({ view, ranged, manage }: { view: ExchangeView; ranged: b
       </div>
     )
   const { account, position, orders, fills, history, events } = data
+  const lastTicket = data.chartTickets?.[0]
   const guards = orders.filter(protective)
   const pending = orders.filter(o => !protective(o)).sort((a,b) => orderPrice(b) - orderPrice(a))
   const stop =
@@ -264,10 +265,18 @@ function ExchangePanel({ view, ranged, manage }: { view: ExchangeView; ranged: b
           </div>
         ))}
       </details>)}
+      {!position && !orders.length && (lastTicket?.status === 'inactive' || lastTicket?.status === 'cancelled') &&
+        <div className="ex-row">
+          <span>최근 주문 · {usd(lastTicket.plan.entry)}
+            <small>{lastTicket.status === 'cancelled' ? '취소 완료' : '미체결 종료 · 종료 사유 미확인'}</small>
+          </span>
+          <button className="gt-open" onClick={() => manage(lastTicket)}>상세 보기</button>
+        </div>}
       {data.chartTickets?.filter(t => ['open','partial','unknown','pending'].includes(t.status) || t.protected !== undefined)
         .map(t => <div className="ex-row" key={t.created}>
           <span>포지션 작도 · {usd(t.plan.entry)}
             <small>체결 {qty(t.filled)} / {qty(t.quantity)} BTC</small>
+            {t.status === 'unknown' && t.lookupStatus && <small>{t.lookupStatus}</small>}
             {t.protected !== undefined && <small className={t.protected ? '' : 'sc-warn'}>{t.protected ? 'TP·SL 확인' : 'TP·SL 보호 미확인'}</small>}
           </span>
           <button className="gt-open" onClick={() => manage(t)}>주문 관리</button>
